@@ -1,11 +1,16 @@
 {
-  "name": "pi-goal",
-  "version": "0.1.0",
+  "name": "@mbaker83/pi-goal",
+  "version": "0.2.0",
   "description": "Pi extension: /goal — autonomous goal loop with a built-in verification gate",
   "private": false,
   "type": "module",
   "license": "MIT",
-  "keywords": ["pi-package", "pi", "pi-extension", "goal"],
+  "keywords": [
+    "pi-package",
+    "pi",
+    "pi-extension",
+    "goal"
+  ],
   "engines": {
     "node": ">=23.6"
   },
@@ -15,7 +20,7 @@
   },
   "scripts": {
     "typecheck": "tsc -b",
-    "test": "node --test extensions/goal/test/",
+    "test": "node --test \"extensions/goal/test/*.test.ts\"",
     "check": "npm run typecheck && npm run test && biome check extensions/"
   },
   "devDependencies": {
@@ -33,5 +38,11 @@
     "@earendil-works/pi-coding-agent": "*",
     "@earendil-works/pi-tui": "*",
     "typebox": "*"
-  }
+  },
+  "files": [
+    "extensions",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ]
 }

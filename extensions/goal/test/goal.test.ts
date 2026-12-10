@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, it } from 'node:test'
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import { CONFIG_DIR_NAME, type ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import {
   checkDifferentModel,
   createShellRunner,
@@ -10,8 +12,14 @@ import {
   isNoOpCommand,
   runTestCommands,
 } from '../gate.ts'
-import goalExtension from '../index.ts'
-import { goalInstructions, truncateLine, widgetLine } from '../reminder.ts'
+import goalExtension, { readGoalConfig } from '../index.ts'
+import {
+  formatElapsed,
+  type GateWidgetStatus,
+  goalInstructions,
+  truncateLine,
+  widgetLines,
+} from '../reminder.ts'
 import {
   acceptCompletion,
   addFindings,
@@ -19,6 +27,7 @@ import {
   getGoal,
   incrementIteration,
   parseGoalCommand,
+  recordGateRefusal,
   setGoal,
   takeCompletion,
   takeFindings,
@@ -116,65 +125,114 @@ describe('runTestCommands', () => {
 })
 
 describe('evaluateReviewVerdicts', () => {
+  const requiredAgents = ['verifier', 'reviewer']
   const okVerdicts = [
-    { agent: 'claim-verifier', verdict: 'ok' },
+    { agent: 'verifier', verdict: 'ok' },
     { agent: 'reviewer', verdict: 'ok' },
   ]
 
-  it('passes when both required reviewers are ok', () => {
-    assert.equal(evaluateReviewVerdicts(okVerdicts).ok, true)
+  it('passes when every configured reviewer is ok', () => {
+    assert.equal(evaluateReviewVerdicts(okVerdicts, requiredAgents).ok, true)
   })
 
   it('passes with verdict synonyms', () => {
     const verdicts = [
-      { agent: 'Claim_Verifier', verdict: 'PASS' },
+      { agent: 'Verifier', verdict: 'PASS' },
       { agent: 'reviewer', verdict: 'clean' },
     ]
-    assert.equal(evaluateReviewVerdicts(verdicts).ok, true)
+    assert.equal(evaluateReviewVerdicts(verdicts, requiredAgents).ok, true)
   })
 
-  it('refuses when a reviewer is missing', () => {
-    const check = evaluateReviewVerdicts([{ agent: 'claim-verifier', verdict: 'ok' }])
+  it('refuses when a configured reviewer is missing', () => {
+    const check = evaluateReviewVerdicts([{ agent: 'verifier', verdict: 'ok' }], requiredAgents)
     assert.equal(check.ok, false)
     assert.match(check.reason ?? '', /reviewer/)
   })
 
   it('refuses a blocked verdict and carries the findings back', () => {
     const verdicts = [
-      { agent: 'claim-verifier', verdict: 'ok' },
+      { agent: 'verifier', verdict: 'ok' },
       { agent: 'reviewer', verdict: 'blocked', findings: 'test does not cover the edge case' },
     ]
-    const check = evaluateReviewVerdicts(verdicts)
+    const check = evaluateReviewVerdicts(verdicts, requiredAgents)
     assert.equal(check.ok, false)
     assert.match(check.reason ?? '', /edge case/)
   })
 
   it('refuses an unrecognized verdict', () => {
     const verdicts = [
-      { agent: 'claim-verifier', verdict: 'ok' },
+      { agent: 'verifier', verdict: 'ok' },
       { agent: 'reviewer', verdict: 'looks fine to me' },
     ]
-    assert.equal(evaluateReviewVerdicts(verdicts).ok, false)
+    assert.equal(evaluateReviewVerdicts(verdicts, requiredAgents).ok, false)
   })
 
   it('keeps the worst verdict when the same agent repeats', () => {
     const verdicts = [
       { agent: 'reviewer', verdict: 'blocked', findings: 'missing coverage' },
       { agent: 'reviewer', verdict: 'ok' },
-      { agent: 'claim-verifier', verdict: 'ok' },
+      { agent: 'verifier', verdict: 'ok' },
     ]
-    const check = evaluateReviewVerdicts(verdicts)
+    const check = evaluateReviewVerdicts(verdicts, requiredAgents)
+    assert.equal(check.ok, false)
+    assert.match(check.reason ?? '', /missing coverage/)
+  })
+})
+
+describe('evaluateReviewVerdicts any-one rule (empty requiredAgents)', () => {
+  it('accepts a single ok verdict from any agent', () => {
+    const check = evaluateReviewVerdicts([{ agent: 'some-reviewer', verdict: 'ok' }], [])
+    assert.equal(check.ok, true)
+  })
+
+  it('refuses when no verdicts are provided at all', () => {
+    const check = evaluateReviewVerdicts([], [])
+    assert.equal(check.ok, false)
+    assert.match(check.reason ?? '', /no adversarial review verdicts/i)
+  })
+
+  it('refuses a blocked verdict even when another entry is ok', () => {
+    const check = evaluateReviewVerdicts(
+      [
+        { agent: 'lane-a', verdict: 'blocked', findings: 'edge case uncovered' },
+        { agent: 'lane-b', verdict: 'ok' },
+      ],
+      [],
+    )
+    assert.equal(check.ok, false)
+    assert.match(check.reason ?? '', /edge case uncovered/)
+  })
+
+  it('refuses an unrecognized verdict even when another entry is ok', () => {
+    const check = evaluateReviewVerdicts(
+      [
+        { agent: 'lane-a', verdict: 'looks fine to me' },
+        { agent: 'lane-b', verdict: 'ok' },
+      ],
+      [],
+    )
+    assert.equal(check.ok, false)
+  })
+
+  it('keeps the worst verdict per agent under the any-one rule', () => {
+    const check = evaluateReviewVerdicts(
+      [
+        { agent: 'lane-a', verdict: 'blocked', findings: 'missing coverage' },
+        { agent: 'lane-a', verdict: 'ok' },
+      ],
+      [],
+    )
     assert.equal(check.ok, false)
     assert.match(check.reason ?? '', /missing coverage/)
   })
 })
 
 describe('checkDifferentModel', () => {
-  const current = 'litellm-vps/deepseek-v4-flash'
-  const alternates = ['litellm-vps/qwen4-fast']
+  const current = 'provider-a/model-x'
+  const alternates = ['provider-a/model-y']
 
   it('passes when the review model differs from the driving model', () => {
-    const check = checkDifferentModel('litellm-vps/qwen4-fast', current, alternates)
+    const check = checkDifferentModel('provider-a/model-y', current, alternates)
     assert.equal(check.ok, true)
     assert.equal(check.satisfied, true)
   })
@@ -182,7 +240,7 @@ describe('checkDifferentModel', () => {
   it('refuses the same model when an alternate is reachable', () => {
     const check = checkDifferentModel(current, current, alternates)
     assert.equal(check.ok, false)
-    assert.match(check.reason ?? '', /qwen4-fast/)
+    assert.match(check.reason ?? '', /model-y/)
   })
 
   it('passes but records unsatisfied when no alternate is reachable', () => {
@@ -196,16 +254,16 @@ describe('checkDifferentModel', () => {
   })
 
   it('refuses a different provider route to the same model id', () => {
-    // Observed live (issue #55): reviewModel 'litellm/deepseek-v4-flash' while
-    // the loop drove 'litellm-vps/deepseek-v4-flash' — same model, two
-    // provider aliases. Comparison is on the bare model id.
-    const check = checkDifferentModel('litellm/deepseek-v4-flash', current, alternates)
+    // Observed live (issue #55): the review lanes reported the same model id
+    // through a second provider route while the loop drove the first — same
+    // model, two provider aliases. Comparison is on the bare model id.
+    const check = checkDifferentModel('provider-b/model-x', current, alternates)
     assert.equal(check.ok, false)
     assert.match(check.reason ?? '', /provider route/)
   })
 
   it('passes a genuinely different model id across providers', () => {
-    const check = checkDifferentModel('litellm/qwen4-fast', current, alternates)
+    const check = checkDifferentModel('provider-b/model-y', current, alternates)
     assert.equal(check.ok, true)
     assert.equal(check.satisfied, true)
   })
@@ -213,12 +271,12 @@ describe('checkDifferentModel', () => {
 
 describe('filterAlternateModels', () => {
   it('excludes same-bare-id routes but keeps other ids', () => {
-    const alternates = filterAlternateModels('litellm-vps/deepseek-v4-flash', [
-      'litellm/deepseek-v4-flash',
-      'litellm-vps/deepseek-v4-flash',
-      'litellm-vps/qwen4-fast',
+    const alternates = filterAlternateModels('provider-a/model-x', [
+      'provider-b/model-x',
+      'provider-a/model-x',
+      'provider-a/model-y',
     ])
-    assert.deepEqual(alternates, ['litellm-vps/qwen4-fast'])
+    assert.deepEqual(alternates, ['provider-a/model-y'])
   })
 
   it('keeps everything when no current model is known', () => {
@@ -248,14 +306,33 @@ describe('state', () => {
     assert.equal(getGoal(), null)
   })
 
+  it('records startedAt on set and tracks gate refusals', () => {
+    clearGoal()
+    const goal = setGoal('implement feature X')
+    assert.equal(typeof goal.startedAt, 'number')
+    assert.ok(goal.startedAt <= Date.now())
+    assert.equal(goal.refusalCount, 0)
+    assert.equal(goal.lastRefusal, '')
+
+    recordGateRefusal('tests failed')
+    recordGateRefusal('review blocked')
+    assert.equal(getGoal()?.refusalCount, 2)
+    assert.equal(getGoal()?.lastRefusal, 'review blocked')
+
+    // Cleared with the goal: a fresh start refuses nothing.
+    clearGoal()
+    assert.equal(setGoal('next goal').refusalCount, 0)
+  })
+
   it('records and takes an accepted completion once', () => {
     const info = {
       summary: 'done',
       covered: 'x',
       iterations: 3,
       testCommands: ['npm test'],
-      reviewSummary: 'claim-verifier: ok, reviewer: ok',
-      reviewModel: 'litellm-vps/qwen4-fast',
+      reviewMode: 'lanes' as const,
+      reviewSummary: 'verifier: ok, reviewer: ok',
+      reviewModel: 'provider-a/model-y',
       differentModelSatisfied: true,
     }
     acceptCompletion(info)
@@ -278,43 +355,168 @@ describe('parseGoalCommand', () => {
   })
 })
 
+describe('readGoalConfig', () => {
+  const ctx = (cwd: string, trusted: boolean) => ({ cwd, isProjectTrusted: () => trusted }) as never
+
+  it('reads reviewAgents from the project config for trusted projects', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'goal-config-'))
+    mkdirSync(join(dir, CONFIG_DIR_NAME))
+    writeFileSync(
+      join(dir, CONFIG_DIR_NAME, 'goal.json'),
+      JSON.stringify({ reviewAgents: ['VerA', 'ver-b', '   '] }),
+    )
+    assert.deepEqual(readGoalConfig(ctx(dir, true)), { reviewAgents: ['VerA', 'ver-b'] })
+  })
+
+  it('reads nothing when the project is not trusted', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'goal-config-'))
+    mkdirSync(join(dir, CONFIG_DIR_NAME))
+    writeFileSync(
+      join(dir, CONFIG_DIR_NAME, 'goal.json'),
+      JSON.stringify({ reviewAgents: ['verifier'] }),
+    )
+    assert.deepEqual(readGoalConfig(ctx(dir, false)), { reviewAgents: [] })
+  })
+
+  it('defaults to an empty list when the file or field is absent', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'goal-config-'))
+    assert.deepEqual(readGoalConfig(ctx(dir, true)), { reviewAgents: [] })
+    mkdirSync(join(dir, CONFIG_DIR_NAME))
+    writeFileSync(join(dir, CONFIG_DIR_NAME, 'goal.json'), JSON.stringify({ other: 1 }))
+    assert.deepEqual(readGoalConfig(ctx(dir, true)), { reviewAgents: [] })
+  })
+
+  it('defaults to an empty list on invalid JSON or non-string entries', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'goal-config-'))
+    mkdirSync(join(dir, CONFIG_DIR_NAME))
+    writeFileSync(join(dir, CONFIG_DIR_NAME, 'goal.json'), '{not json')
+    assert.deepEqual(readGoalConfig(ctx(dir, true)), { reviewAgents: [] })
+    writeFileSync(
+      join(dir, CONFIG_DIR_NAME, 'goal.json'),
+      JSON.stringify({ reviewAgents: [1, null, 'verifier'] }),
+    )
+    assert.deepEqual(readGoalConfig(ctx(dir, true)), { reviewAgents: ['verifier'] })
+  })
+})
+
 describe('goalInstructions', () => {
-  it('contains the goal, iteration, findings and gate requirements', () => {
+  it('names the configured review lanes when the subagent tool is present', () => {
     const text = goalInstructions(
       'implement feature X per issue #123',
       4,
       ['reviewer blocked: missing edge case'],
-      'litellm-vps/qwen4-fast',
+      {
+        reviewAgents: ['verifier', 'reviewer'],
+        hasSubagentTool: true,
+        alternateModel: 'provider-a/model-y',
+      },
     )
     assert.match(text, /iteration 4/)
     assert.match(text, /implement feature X per issue #123/)
     assert.match(text, /goal_complete/)
-    assert.match(text, /claim-verifier/)
-    assert.match(text, /reviewer/)
-    assert.match(text, /litellm-vps\/qwen4-fast/)
+    assert.match(text, /verifier and reviewer/)
+    assert.match(text, /provider-a\/model-y/)
     assert.match(text, /missing edge case/)
     assert.match(text, /re-runs them itself/i)
   })
 
+  it('adapts to whatever review agents exist when none are configured', () => {
+    const text = goalInstructions('goal text', 1, [], {
+      reviewAgents: [],
+      hasSubagentTool: true,
+      alternateModel: 'provider-a/model-y',
+    })
+    assert.match(text, /whatever review agents exist in this session, naming each agent you used/)
+    assert.doesNotMatch(text, /Run the adversarial review lanes:/)
+    assert.match(text, /reviewVerdicts/)
+    assert.match(text, /reviewModel/)
+  })
+
+  it('states the self-review relaxation when the subagent tool is absent', () => {
+    const text = goalInstructions('goal text', 1, [], {
+      reviewAgents: ['verifier'],
+      hasSubagentTool: false,
+    })
+    assert.match(text, /selfReview/)
+    assert.match(text, /weaker than independent review lanes/)
+    assert.doesNotMatch(text, /subagent tool/)
+    assert.match(text, /test commands itself/i)
+  })
+
   it('omits the findings section when there are none', () => {
-    const text = goalInstructions('goal text', 1, [])
+    const text = goalInstructions('goal text', 1, [], {
+      reviewAgents: [],
+      hasSubagentTool: true,
+    })
     assert.doesNotMatch(text, /Findings to address/)
   })
 })
 
-describe('widgetLine', () => {
-  it('shows the goal, iteration and status', () => {
-    const line = widgetLine('implement feature X', 3, 'working — awaiting verification')
-    assert.match(line, /goal/)
-    assert.match(line, /iter 3/)
-    assert.match(line, /implement feature X/)
-    assert.match(line, /awaiting verification/)
+describe('formatElapsed', () => {
+  it('renders M:SS below an hour', () => {
+    assert.equal(formatElapsed(0), '0:00')
+    assert.equal(formatElapsed(12_000), '0:12')
+    assert.equal(formatElapsed(8 * 60_000 + 12_000), '8:12')
+    assert.equal(formatElapsed(59 * 60_000 + 59_000), '59:59')
   })
 
-  it('truncates long goals', () => {
-    const long = 'g'.repeat(200)
-    const line = widgetLine(long, 1, 'working')
-    assert.ok(line.length < long.length)
+  it('renders H:MM at an hour and up, clamping negatives', () => {
+    assert.equal(formatElapsed(60 * 60_000), '1:00')
+    assert.equal(formatElapsed(2 * 3_600_000 + 5 * 60_000), '2:05')
+    assert.equal(formatElapsed(-5), '0:00')
+  })
+})
+
+describe('widgetLines', () => {
+  const base = {
+    goal: 'implement feature X per issue #123',
+    iteration: 4,
+    startedAt: 1_000_000,
+    gateStatus: 'working — awaiting verification' as GateWidgetStatus,
+    refusalCount: 0,
+    lastRefusal: '',
+    now: 1_000_000 + 8 * 60_000 + 12_000,
+  }
+
+  it('line 1 is the goal text, truncated to ~70 chars', () => {
+    assert.equal(widgetLines(base)[0], 'implement feature X per issue #123')
+    const long = widgetLines({ ...base, goal: 'g'.repeat(200) })
+    assert.equal(long[0]?.length, 70)
+    assert.match(long[0] ?? '', /…$/)
+  })
+
+  it('line 2 is iter N · elapsed · gate state with M:SS elapsed', () => {
+    assert.equal(widgetLines(base)[1], 'iter 4 · 8:12 · gate: working — awaiting verification')
+  })
+
+  it('line 3 appears only when refusals exist, with count and excerpt', () => {
+    const without = widgetLines(base)
+    assert.equal(without.length, 2)
+
+    const withRefusal = widgetLines({ ...base, refusalCount: 2, lastRefusal: 'r'.repeat(100) })
+    assert.equal(withRefusal.length, 3)
+    assert.ok(withRefusal[2]?.startsWith('refused 2× — '))
+    assert.ok(withRefusal[2]?.length <= 'refused 2× — '.length + 60)
+  })
+
+  it('line 2 renders every gate status string', () => {
+    const statuses: GateWidgetStatus[] = [
+      'starting',
+      'working — awaiting verification',
+      'test gate refused',
+      'review gate refused',
+      'different-model refused',
+      'achieved',
+    ]
+    for (const gateStatus of statuses) {
+      const lines = widgetLines({ ...base, gateStatus })
+      assert.ok(lines[1]?.endsWith(`gate: ${gateStatus}`), gateStatus)
+    }
+  })
+
+  it('elapsed reaches H:MM after an hour', () => {
+    const lines = widgetLines({ ...base, now: base.startedAt + 61 * 60_000 })
+    assert.equal(lines[1], 'iter 4 · 1:01 · gate: working — awaiting verification')
   })
 })
 
@@ -327,11 +529,38 @@ describe('truncateLine', () => {
   })
 })
 
+describe('household-name guard', () => {
+  it('keeps household identifiers out of the public source tree and docs', () => {
+    // Assembled from fragments so this guard never trips over itself.
+    const banned = ['lite' + 'llm', 'deep' + 'seek', 'qw' + 'en', 'claim-' + 'verifier']
+    const goalDir = join(import.meta.dirname, '..')
+    const files: string[] = []
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = join(dir, entry.name)
+        if (entry.isDirectory()) walk(path)
+        else files.push(path)
+      }
+    }
+    walk(goalDir)
+    files.push(join(goalDir, '..', '..', 'README.md'))
+
+    assert.ok(files.length > 5)
+    for (const file of files) {
+      const content = readFileSync(file, 'utf8').toLowerCase()
+      for (const name of banned) {
+        assert.ok(!content.includes(name), `${file} contains the household identifier "${name}"`)
+      }
+    }
+  })
+})
+
 describe('extension registration', () => {
-  function setup() {
+  function setup(allTools: readonly string[] = ['read', 'bash', 'subagent']) {
     clearGoal()
     takeCompletion()
     const commands: Array<{ name: string; description?: string }> = []
+    const commandHandlers = new Map<string, (args: string, ctx: never) => Promise<unknown>>()
     const tools: Array<{ name: string; defaultActive?: boolean }> = []
     const handlers = new Map<string, (event: never, ctx: never) => Promise<unknown>>()
     const activeTools: string[] = []
@@ -340,8 +569,12 @@ describe('extension registration', () => {
         handlers.set(event, handler)
         return () => {}
       },
-      registerCommand: (name: string, options: { description?: string }) => {
+      registerCommand: (
+        name: string,
+        options: { description?: string; handler: (args: string, ctx: never) => Promise<unknown> },
+      ) => {
         commands.push({ name, description: options.description })
+        commandHandlers.set(name, options.handler)
       },
       registerTool: (definition: { name: string; defaultActive?: boolean }) => {
         tools.push({ name: definition.name, defaultActive: definition.defaultActive })
@@ -353,10 +586,11 @@ describe('extension registration', () => {
         activeTools.push(...names)
       },
       getActiveTools: () => [...activeTools],
+      getAllTools: () => allTools.map((name) => ({ name })),
     } as unknown as ExtensionAPI
 
     goalExtension(fakePi)
-    return { commands, tools, handlers, activeTools }
+    return { commands, commandHandlers, tools, handlers, activeTools }
   }
 
   /** A minimal non-TUI context: what the handlers actually touch. */
@@ -365,9 +599,10 @@ describe('extension registration', () => {
       cwd: tmpdir(),
       signal: undefined,
       hasUI: false,
-      model: { provider: 'litellm-vps', id: 'deepseek-v4-flash' },
+      isProjectTrusted: () => false,
+      model: { provider: 'provider-a', id: 'model-x' },
       scopedModels: [],
-      modelRegistry: { getAvailable: () => [{ provider: 'litellm-vps', id: 'qwen4-fast' }] },
+      modelRegistry: { getAvailable: () => [{ provider: 'provider-a', id: 'model-y' }] },
       ui: { setWidget: () => {}, notify: () => {} },
     }) as never
 
@@ -403,7 +638,7 @@ describe('extension registration', () => {
   })
 
   const goodVerdicts = [
-    { agent: 'claim-verifier', verdict: 'ok' },
+    { agent: 'verifier', verdict: 'ok' },
     { agent: 'reviewer', verdict: 'ok' },
   ]
 
@@ -417,7 +652,7 @@ describe('extension registration', () => {
         input: {
           testCommands: ['echo done'],
           reviewVerdicts: goodVerdicts,
-          reviewModel: 'litellm-vps/qwen4-fast',
+          reviewModel: 'provider-a/model-y',
         },
       } as never,
       rpcCtx(),
@@ -441,7 +676,7 @@ describe('extension registration', () => {
           covered: 'x',
           testCommands: [`node -e "console.log('ok')"`],
           reviewVerdicts: goodVerdicts,
-          reviewModel: 'litellm-vps/qwen4-fast',
+          reviewModel: 'provider-a/model-y',
         },
       } as never,
       rpcCtx(),
@@ -449,7 +684,89 @@ describe('extension registration', () => {
     assert.equal(result, undefined)
     assert.equal(getGoal(), null)
     assert.ok(!activeTools.includes('goal_complete'))
-    assert.ok(takeCompletion())
+    const completion = takeCompletion()
+    assert.equal(completion?.reviewMode, 'lanes')
+    assert.ok(completion)
+  })
+
+  it('tool_call in lanes mode still requires review verdicts with the subagent tool present', async () => {
+    const { handlers } = setup(['read', 'bash', 'subagent'])
+    setGoal('test goal')
+    const toolCall = handlers.get('tool_call')
+    const result = (await toolCall?.(
+      { toolName: 'goal_complete', input: { testCommands: ['npm test'] } } as never,
+      rpcCtx(),
+    )) as { block?: boolean; reason?: string } | undefined
+    assert.equal(result?.block, true)
+    assert.match(result?.reason ?? '', /review/i)
+    clearGoal()
+  })
+
+  it('tool_call in self mode accepts a completion carrying selfReview', async () => {
+    const { handlers, activeTools } = setup(['read', 'bash'])
+    setGoal('test goal')
+    const toolCall = handlers.get('tool_call')
+    const result = await toolCall?.(
+      {
+        toolName: 'goal_complete',
+        input: {
+          summary: 'done',
+          covered: 'x',
+          testCommands: [`node -e "console.log('ok')"`],
+          selfReview: 'Re-ran the full suite, diffed the change against the goal statement.',
+        },
+      } as never,
+      rpcCtx(),
+    )
+    assert.equal(result, undefined)
+    assert.equal(getGoal(), null)
+    assert.ok(!activeTools.includes('goal_complete'))
+    const completion = takeCompletion()
+    assert.equal(completion?.reviewMode, 'self')
+    assert.match(completion?.selfReview ?? '', /Re-ran the full suite/)
+    assert.equal(completion?.differentModelSatisfied, false)
+  })
+
+  it('tool_call in self mode refuses a missing selfReview', async () => {
+    const { handlers } = setup(['read', 'bash'])
+    setGoal('test goal')
+    const toolCall = handlers.get('tool_call')
+    for (const selfReview of [undefined, '   ']) {
+      const result = (await toolCall?.(
+        {
+          toolName: 'goal_complete',
+          input: { testCommands: ['npm test'], selfReview },
+        } as never,
+        rpcCtx(),
+      )) as { block?: boolean; reason?: string } | undefined
+      assert.equal(result?.block, true)
+      assert.match(result?.reason ?? '', /selfReview/)
+      assert.notEqual(getGoal(), null)
+    }
+    clearGoal()
+  })
+
+  it('tool_call in self mode skips the different-model check', async () => {
+    const { handlers } = setup(['read', 'bash'])
+    setGoal('test goal')
+    const toolCall = handlers.get('tool_call')
+    // reviewModel equals the driving model and no verdicts are given — both
+    // would be refused in lanes mode; self mode must not care.
+    const result = await toolCall?.(
+      {
+        toolName: 'goal_complete',
+        input: {
+          summary: 'done',
+          covered: 'x',
+          testCommands: [`node -e "console.log('ok')"`],
+          reviewModel: 'provider-a/model-x',
+          selfReview: 'Reviewed the diff myself.',
+        },
+      } as never,
+      rpcCtx(),
+    )
+    assert.equal(result, undefined)
+    assert.equal(takeCompletion()?.reviewMode, 'self')
   })
 
   it('tool_call blocks goal_complete when no goal is active', async () => {
@@ -460,5 +777,42 @@ describe('extension registration', () => {
       rpcCtx(),
     )) as { block?: boolean } | undefined
     assert.equal(result?.block, true)
+  })
+
+  it('wires the widget at goal set, gate refusal and clear', async () => {
+    const { commandHandlers, handlers } = setup(['read', 'bash'])
+    const widgets: Array<string[] | undefined> = []
+    const ctx = {
+      cwd: tmpdir(),
+      signal: undefined,
+      hasUI: true,
+      isProjectTrusted: () => false,
+      model: { provider: 'provider-a', id: 'model-x' },
+      scopedModels: [],
+      modelRegistry: { getAvailable: () => [{ provider: 'provider-a', id: 'model-y' }] },
+      ui: {
+        setWidget: (_key: string, lines: string[] | undefined) => widgets.push(lines),
+        notify: () => {},
+      },
+    } as never
+
+    await commandHandlers.get('goal')?.('implement feature X', ctx)
+    const atSet = widgets.at(-1)
+    assert.equal(atSet?.length, 2)
+    assert.ok(atSet?.[0]?.includes('implement feature X'))
+    assert.ok(atSet?.[1]?.endsWith('gate: starting'))
+
+    const toolCall = handlers.get('tool_call')
+    await toolCall?.(
+      { toolName: 'goal_complete', input: { testCommands: ['npm test'] } } as never,
+      ctx,
+    )
+    const atRefusal = widgets.at(-1)
+    assert.equal(atRefusal?.length, 3)
+    assert.ok(atRefusal?.[1]?.endsWith('gate: review gate refused'))
+    assert.ok(atRefusal?.[2]?.startsWith('refused 1× — '))
+
+    await commandHandlers.get('goal')?.('stop', ctx)
+    assert.equal(widgets.at(-1), undefined)
   })
 })

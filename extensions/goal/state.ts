@@ -7,17 +7,28 @@
 export interface GoalState {
   goal: string
   iteration: number
+  /** Wall-clock time the goal was set; drives the widget's elapsed display. */
+  startedAt: number
   findings: string[]
+  /** Total gate refusals since the goal was set (widget refusal line). */
+  refusalCount: number
+  lastRefusal: string
 }
+
+/** How the review half of the gate was satisfied for an accepted completion. */
+export type ReviewMode = 'lanes' | 'self'
 
 export interface AcceptedCompletion {
   summary: string
   covered: string
   iterations: number
   testCommands: string[]
+  reviewMode: ReviewMode
   reviewSummary: string
   reviewModel: string
   differentModelSatisfied: boolean
+  /** The recorded self-review text when reviewMode is 'self'. */
+  selfReview?: string
 }
 
 let current: GoalState | null = null
@@ -28,8 +39,22 @@ export function getGoal(): GoalState | null {
 }
 
 export function setGoal(goal: string): GoalState {
-  current = { goal, iteration: 0, findings: [] }
+  current = {
+    goal,
+    iteration: 0,
+    startedAt: Date.now(),
+    findings: [],
+    refusalCount: 0,
+    lastRefusal: '',
+  }
   return current
+}
+
+/** Records a gate refusal for the widget's refusal line. */
+export function recordGateRefusal(reason: string): void {
+  if (!current) return
+  current.refusalCount += 1
+  current.lastRefusal = reason
 }
 
 /** Clears the goal and returns what was active, or null when none was. */

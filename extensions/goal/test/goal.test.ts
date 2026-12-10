@@ -557,7 +557,10 @@ describe('provider-neutrality guard', () => {
 
   it('requires no built-in reviewer agent names', () => {
     // The any-one rule must accept ANY agent name: the gate ships no roster.
-    const check = evaluateReviewVerdicts([{ agent: 'whatever-agents-this-user-has', verdict: 'ok' }], [])
+    const check = evaluateReviewVerdicts(
+      [{ agent: 'whatever-agents-this-user-has', verdict: 'ok' }],
+      [],
+    )
     assert.equal(check.ok, true)
   })
 })

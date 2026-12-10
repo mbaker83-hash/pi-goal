@@ -529,10 +529,17 @@ describe('truncateLine', () => {
   })
 })
 
-describe('household-name guard', () => {
-  it('keeps household identifiers out of the public source tree and docs', () => {
+describe('provider-neutrality guard', () => {
+  it('keeps private identifiers out of the public source tree and docs', () => {
     // Assembled from fragments so this guard never trips over itself.
-    const banned = ['lite' + 'llm', 'deep' + 'seek', 'qw' + 'en', 'claim-' + 'verifier']
+    const banned = [
+      'lite' + 'llm',
+      'deep' + 'seek',
+      'qw' + 'en',
+      'claim-' + 'verifier',
+      'house' + 'hold',
+      'pid' + 'ev',
+    ]
     const goalDir = join(import.meta.dirname, '..')
     const files: string[] = []
     const walk = (dir: string) => {
@@ -549,7 +556,7 @@ describe('household-name guard', () => {
     for (const file of files) {
       const content = readFileSync(file, 'utf8').toLowerCase()
       for (const name of banned) {
-        assert.ok(!content.includes(name), `${file} contains the household identifier "${name}"`)
+        assert.ok(!content.includes(name), `${file} contains a private identifier "${name}"`)
       }
     }
   })

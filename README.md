@@ -20,13 +20,29 @@ requires adversarial review verdicts before `goal_complete` is accepted.
 See [`extensions/goal/README.md`](extensions/goal/README.md) for the full command, gate and
 bookkeeping documentation.
 
-## Status
+## Commands
 
-The public-readiness amendments from
-**[#1](https://github.com/mbaker83-hash/pi-goal/issues/1)** have landed: the gate's reviewer names
-are configuration (`.pi/goal.json` `reviewAgents`, with an any-one default), the review requirement
-is gated on the presence of the `subagent` tool (a recorded `selfReview` is required when it is
-absent), and the code and docs are provider-agnostic. See
+| Input                             | Effect                                                                |
+| --------------------------------- | --------------------------------------------------------------------- |
+| `/goal <text>`                    | Goal mode on. The status widget appears and the agent starts working. |
+| `/goal` (no args) or `/goal stop` | Clear the goal.                                                       |
+| `/goal status`                    | Show the current goal and iteration count.                            |
+
+**Esc** aborts the loop and clears the goal.
+
+## Configuration
+
+The gate's reviewer names come from the project's `<config dir>/goal.json` (`.pi/goal.json` by
+default), read only for trusted projects:
+
+```json
+{ "reviewAgents": ["my-verifier", "my-reviewer"] }
+```
+
+Absent or empty (the default) means the **any-one rule** — at least one `ok` adversarial-review
+verdict from any agent; a non-empty list enforces every named agent. When the `subagent` tool is
+not installed, the review half relaxes to a recorded `selfReview` and the completion records
+`reviewMode: "self"` — the test gate stays hard either way. See
 [`extensions/goal/README.md`](extensions/goal/README.md) for the full gate, configuration and
 widget documentation.
 

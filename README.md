@@ -63,7 +63,7 @@ widget documentation.
 
 ```bash
 pi install npm:@mbaker83/pi-goal
-pi install git:github.com/mbaker83-hash/pi-goal@v0.2.0
+pi install git:github.com/mbaker83-hash/pi-goal@v0.3.0
 ```
 
 Or try without installing: `pi -e npm:@mbaker83/pi-goal` / `pi -e ./extensions/goal/index.ts`.

@@ -1,6 +1,6 @@
 {
   "name": "@mbaker83/pi-goal",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Pi extension: /goal — autonomous goal loop with a built-in verification gate",
   "private": false,
   "type": "module",

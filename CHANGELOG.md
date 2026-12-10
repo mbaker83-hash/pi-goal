@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.3.0] - 2026-12-10
+
+### Added
+
+- **`/goal configure`** — interactive configuration menu: multi-select review
+  agents from discovered agent definitions (`~/.pi/agent/agents`, `~/.agents`, `<cwd>/.pi/agents`,
+  `<cwd>/.agents`) plus free text for anything else, review-model select from the session's
+  available models (the driving model is refused with the rule explained), reset, and a
+  confirm-before-write of `<config dir>/goal.json` — refused for untrusted projects. Sessions
+  without UI print the current config and manual instructions instead.
+- **`reviewModel` configuration** — when set and the `subagent` tool is present, the review lanes
+  must run on the configured model: the reminder names it and the gate requires `goal_complete`'s
+  `reviewModel` to match (bare model-id comparison). Unset keeps the previous behaviour (first
+  reachable alternate auto-picked). Ignored in self mode.
+
 ## [0.2.0] - 2026-12-10
 
 ### Changed

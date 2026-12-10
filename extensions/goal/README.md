@@ -14,9 +14,10 @@ only exits are the gate passing, Esc (abort), or `/goal stop`.
 | `/goal <text>`                    | Goal mode on. The status widget appears and the agent starts working. |
 | `/goal` (no args) or `/goal stop` | Clear the goal.                                                       |
 | `/goal status`                    | Show the current goal and iteration count.                            |
+| `/goal configure`                 | Interactive configuration menu (reviewers, review model, reset).      |
 
-A goal whose first word is `stop`, `clear`, `off` or `abort` is treated as a clear command, not as
-goal text — prefix such goals with another word if you need them.
+A goal whose first word is `stop`, `clear`, `off`, `abort` or `configure` is treated as a command,
+not as goal text — prefix such goals with another word if you need them.
 
 **Esc** during an active goal aborts the run and clears the goal. Pi suppresses a continuation
 requested while settle handlers run on an aborted run, so there is no runaway loop after abort.
@@ -49,17 +50,39 @@ is pi's own widget rendering; the extension supplies the lines.
 
 ## Configuration
 
-The gate's reviewer names come from the project's `<config dir>/goal.json` (`.pi/goal.json` by
-default), read only for trusted projects:
+The gate's reviewer names and review model come from the project's `<config dir>/goal.json`
+(`.pi/goal.json` by default), read only for trusted projects:
 
 ```json
-{ "reviewAgents": ["my-verifier", "my-reviewer"] }
+{ "reviewAgents": ["my-verifier", "my-reviewer"], "reviewModel": "provider-x/model-y" }
 ```
 
 - **Absent or empty `reviewAgents` (the default):** the **any-one rule** — at least one `ok`
   adversarial-review verdict from any agent is enough; a `blocked` or unrecognized verdict on any
   entry still refuses the gate.
 - **Non-empty `reviewAgents`:** every named agent must be present with an `ok` verdict.
+- **`reviewModel` (optional):** when set and the session has the `subagent` tool, the review lanes
+  must run on this model — the reminder names it and the gate requires `goal_complete`'s
+  `reviewModel` to match (bare model-id comparison, so a second provider route to the same model
+  id satisfies it). Unset, the first reachable alternate model is auto-picked. Ignored in self
+  mode.
+
+### /goal configure
+
+`/goal configure` opens an interactive menu (sessions without UI print the current config and the
+exact file path + JSON shape to edit by hand):
+
+1. **Review agents** — multi-select from agent definitions discovered in `~/.pi/agent/agents`,
+   `~/.agents`, `<cwd>/.pi/agents` and `<cwd>/.agents` (name = filename without extension), plus a
+   free-text entry for names that are not discovered — agents from other sources, e.g. pi-subagents
+   builtins or package-provided agents, are not listable here but any name is accepted — plus a
+   **None (any-one rule)** option that clears the list.
+2. **Review model** — single-select from the models available to the session (scoped models, else
+   the available catalogue), labelled `provider/id`. Selecting the model currently driving the
+   session is refused with the different-model rule explained. **Clear** removes the setting.
+3. **Reset** — delete `<config dir>/goal.json` (back to defaults) after a confirmation.
+4. **Exit** — shows the exact JSON that will be written, confirms, then writes
+   `<config dir>/goal.json`. Refused with an explanation when the project is not trusted.
 
 ## The verification gate
 
@@ -98,10 +121,13 @@ overwrite it; the findings come back as the next iteration's reminder.
 
 **Different-model rule:** when another model is reachable in the session (scoped models, else the
 available catalogue), the review lanes must have run on a model different from the one driving the
-loop; a same-model `reviewModel` is refused and the reminder names the alternates. Comparison is on
-the **bare model id** — the same model id exposed through two provider routes does not count as
-different (observed live during development; the gate now refuses it). When no alternate is
-reachable the call passes, but the completion entry records that the rule could not be satisfied.
+loop; a same-model `reviewModel` is refused and the reminder names the alternates. When the project
+configures `reviewModel`, the gate additionally requires `goal_complete`'s `reviewModel` to match
+it (bare model-id comparison) and the reminder names the configured model instead of an
+auto-picked alternate. Comparison is on the **bare model id** — the same model id exposed through
+two provider routes does not count as different (observed live during development; the gate now
+refuses it). When no alternate is reachable the call passes, but the completion entry records that
+the rule could not be satisfied.
 
 **Subagent tool absent** — the review half relaxes to a recorded self-review. `goal_complete` must
 carry a non-empty `selfReview` string: what was reviewed, how, and why the model believes the goal
@@ -152,7 +178,8 @@ npm test
 ```
 
 Covers gate acceptance and refusal (non-zero exit, empty output, no-op, missing commands), verdict
-handling (per-agent enforcement and the any-one rule), the different-model rule, self-review mode,
-project-config reading, the status widget (lines, elapsed format, refusal line), command parsing,
-reminder content, the provider-neutrality guard, and registration shape. The real shell-runner path
-(including its timeout) is exercised with actual `node` spawns.
+handling (per-agent enforcement and the any-one rule), the different-model rule, configured-`reviewModel` enforcement, self-review mode, project-config reading (including the review-model
+field and write/reset), configure-menu behaviour (agent discovery, model choices, driving-model
+refusal, untrusted refusal, no-UI instructions), the status widget (lines, elapsed format, refusal
+line), command parsing, reminder content, the provider-neutrality guard, and registration shape.
+The real shell-runner path (including its timeout) is exercised with actual `node` spawns.

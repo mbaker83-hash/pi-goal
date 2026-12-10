@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { CONFIG_DIR_NAME, type ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import { readGoalConfig } from '../config.ts'
 import {
   checkDifferentModel,
   createShellRunner,
@@ -12,7 +13,7 @@ import {
   isNoOpCommand,
   runTestCommands,
 } from '../gate.ts'
-import goalExtension, { readGoalConfig } from '../index.ts'
+import goalExtension from '../index.ts'
 import {
   formatElapsed,
   type GateWidgetStatus,
@@ -348,6 +349,8 @@ describe('parseGoalCommand', () => {
     assert.deepEqual(parseGoalCommand('stop'), { action: 'clear' })
     assert.deepEqual(parseGoalCommand('clear'), { action: 'clear' })
     assert.deepEqual(parseGoalCommand('STATUS'), { action: 'status' })
+    assert.deepEqual(parseGoalCommand('configure'), { action: 'configure' })
+    assert.deepEqual(parseGoalCommand('Configure'), { action: 'configure' })
     assert.deepEqual(parseGoalCommand('implement feature X'), {
       action: 'set',
       text: 'implement feature X',
@@ -430,6 +433,18 @@ describe('goalInstructions', () => {
     assert.doesNotMatch(text, /Run the adversarial review lanes:/)
     assert.match(text, /reviewVerdicts/)
     assert.match(text, /reviewModel/)
+  })
+
+  it('names the configured review model over the auto-picked alternate', () => {
+    const text = goalInstructions('goal text', 2, [], {
+      reviewAgents: [],
+      hasSubagentTool: true,
+      alternateModel: 'provider-a/model-z',
+      configuredReviewModel: 'provider-a/model-y',
+    })
+    assert.match(text, /provider-a\/model-y/)
+    assert.match(text, /configured for this project's review lanes/)
+    assert.doesNotMatch(text, /model-z/)
   })
 
   it('states the self-review relaxation when the subagent tool is absent', () => {
@@ -779,6 +794,99 @@ describe('extension registration', () => {
     assert.equal(takeCompletion()?.reviewMode, 'self')
   })
 
+  it('tool_call in lanes mode enforces a configured reviewModel', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'goal-cfg-'))
+    mkdirSync(join(dir, CONFIG_DIR_NAME))
+    writeFileSync(
+      join(dir, CONFIG_DIR_NAME, 'goal.json'),
+      JSON.stringify({ reviewModel: 'provider-a/model-y' }),
+    )
+    const trustedCtx = {
+      cwd: dir,
+      signal: undefined,
+      hasUI: false,
+      isProjectTrusted: () => true,
+      model: { provider: 'provider-a', id: 'model-x' },
+      scopedModels: [],
+      modelRegistry: { getAvailable: () => [] },
+      ui: { setWidget: () => {}, notify: () => {} },
+    } as never
+    const { handlers } = setup()
+    setGoal('test goal')
+    const toolCall = handlers.get('tool_call')
+
+    // Mismatch: the gate names the configured model in the refusal.
+    const refused = (await toolCall?.(
+      {
+        toolName: 'goal_complete',
+        input: {
+          testCommands: [`node -e "console.log('ok')"`],
+          reviewVerdicts: goodVerdicts,
+          reviewModel: 'provider-a/model-z',
+        },
+      } as never,
+      trustedCtx,
+    )) as { block?: boolean; reason?: string } | undefined
+    assert.equal(refused?.block, true)
+    assert.match(refused?.reason ?? '', /provider-a\/model-y/)
+    assert.notEqual(getGoal(), null)
+
+    // Match: the completion is accepted (the different-model rule also holds).
+    const accepted = await toolCall?.(
+      {
+        toolName: 'goal_complete',
+        input: {
+          summary: 'done',
+          covered: 'x',
+          testCommands: [`node -e "console.log('ok')"`],
+          reviewVerdicts: goodVerdicts,
+          reviewModel: 'provider-a/model-y',
+        },
+      } as never,
+      trustedCtx,
+    )
+    assert.equal(accepted, undefined)
+    assert.equal(getGoal(), null)
+    const completion = takeCompletion()
+    assert.equal(completion?.reviewModel, 'provider-a/model-y')
+  })
+
+  it('tool_call in self mode ignores the configured reviewModel', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'goal-cfg-'))
+    mkdirSync(join(dir, CONFIG_DIR_NAME))
+    writeFileSync(
+      join(dir, CONFIG_DIR_NAME, 'goal.json'),
+      JSON.stringify({ reviewModel: 'provider-a/model-y' }),
+    )
+    const trustedCtx = {
+      cwd: dir,
+      signal: undefined,
+      hasUI: false,
+      isProjectTrusted: () => true,
+      model: { provider: 'provider-a', id: 'model-x' },
+      scopedModels: [],
+      modelRegistry: { getAvailable: () => [] },
+      ui: { setWidget: () => {}, notify: () => {} },
+    } as never
+    const { handlers } = setup(['read', 'bash'])
+    setGoal('test goal')
+    const toolCall = handlers.get('tool_call')
+    const result = await toolCall?.(
+      {
+        toolName: 'goal_complete',
+        input: {
+          summary: 'done',
+          covered: 'x',
+          testCommands: [`node -e "console.log('ok')"`],
+          selfReview: 'Reviewed the diff myself.',
+        },
+      } as never,
+      trustedCtx,
+    )
+    assert.equal(result, undefined)
+    assert.equal(takeCompletion()?.reviewMode, 'self')
+  })
+
   it('tool_call blocks goal_complete when no goal is active', async () => {
     const { handlers } = setup()
     const toolCall = handlers.get('tool_call')
@@ -787,6 +895,12 @@ describe('extension registration', () => {
       rpcCtx(),
     )) as { block?: boolean } | undefined
     assert.equal(result?.block, true)
+  })
+
+  it('dispatches /goal configure to the menu without setting a goal', async () => {
+    const { commandHandlers } = setup()
+    await commandHandlers.get('goal')?.('configure', rpcCtx())
+    assert.equal(getGoal(), null)
   })
 
   it('wires the widget at goal set, gate refusal and clear', async () => {

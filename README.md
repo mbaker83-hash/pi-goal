@@ -27,22 +27,35 @@ bookkeeping documentation.
 | `/goal <text>`                    | Goal mode on. The status widget appears and the agent starts working. |
 | `/goal` (no args) or `/goal stop` | Clear the goal.                                                       |
 | `/goal status`                    | Show the current goal and iteration count.                            |
+| `/goal configure`                 | Interactive configuration menu (reviewers, review model, reset).      |
 
 **Esc** aborts the loop and clears the goal.
 
 ## Configuration
 
-The gate's reviewer names come from the project's `<config dir>/goal.json` (`.pi/goal.json` by
-default), read only for trusted projects:
+The gate's reviewer names and review model come from the project's `<config dir>/goal.json`
+(`.pi/goal.json` by default), read only for trusted projects:
 
 ```json
-{ "reviewAgents": ["my-verifier", "my-reviewer"] }
+{ "reviewAgents": ["my-verifier", "my-reviewer"], "reviewModel": "provider-x/model-y" }
 ```
 
-Absent or empty (the default) means the **any-one rule** — at least one `ok` adversarial-review
-verdict from any agent; a non-empty list enforces every named agent. When the `subagent` tool is
-not installed, the review half relaxes to a recorded `selfReview` and the completion records
-`reviewMode: "self"` — the test gate stays hard either way. See
+- **Absent or empty `reviewAgents` (the default):** the **any-one rule** — at least one `ok`
+  adversarial-review verdict from any agent; a non-empty list enforces every named agent.
+- **`reviewModel` (optional):** when set and the session has the `subagent` tool, the review lanes
+  must run on this model — the loop reminder names it and the gate requires `goal_complete`'s
+  `reviewModel` to match (bare model-id comparison). Unset, the first reachable alternate model is
+  auto-picked. Ignored in self mode (no `subagent` tool).
+
+Edit both interactively with `/goal configure`: it discovers agent definitions from the standard
+agent directories (`~/.pi/agent/agents`, `~/.agents`, `<cwd>/.pi/agents`, `<cwd>/.agents` — agents
+from other sources, e.g. pi-subagents builtins, can be typed as free text), offers the session's
+available models for the review model (refusing the driving model), can reset the file, and writes
+only after showing and confirming the exact JSON. In sessions without UI it prints the current
+config and manual instructions instead.
+
+When the `subagent` tool is not installed, the review half relaxes to a recorded `selfReview` and
+the completion records `reviewMode: "self"` — the test gate stays hard either way. See
 [`extensions/goal/README.md`](extensions/goal/README.md) for the full gate, configuration and
 widget documentation.
 

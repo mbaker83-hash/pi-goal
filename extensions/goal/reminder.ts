@@ -61,6 +61,11 @@ export interface ReminderOptions {
   hasSubagentTool: boolean
   /** A reachable model different from the driving one, when one exists. */
   alternateModel?: string
+  /**
+   * The configured review model (.pi/goal.json reviewModel). When set it
+   * replaces the auto-picked alternate in the reminder; the gate enforces it.
+   */
+  configuredReviewModel?: string
 }
 
 /**
@@ -82,9 +87,12 @@ export function goalInstructions(
     'The loop only ends when you call goal_complete and the extension verification gate passes, or the user aborts (Esc) or clears the goal (/goal stop).',
   ]
   if (options.hasSubagentTool) {
-    const onAlternate = options.alternateModel
-      ? ` Run each lane explicitly on model ${options.alternateModel} (different from this session model).`
-      : ''
+    const lanesModel = options.configuredReviewModel ?? options.alternateModel
+    const onAlternate = !lanesModel
+      ? ''
+      : options.configuredReviewModel
+        ? ` Run each lane explicitly on model ${lanesModel} — the model configured for this project's review lanes; it must be different from this session model.`
+        : ` Run each lane explicitly on model ${lanesModel} (different from this session model).`
     if (options.reviewAgents.length > 0) {
       lines.push(
         `1. Run the adversarial review lanes with the subagent tool: ${options.reviewAgents.join(' and ')}.${onAlternate} Give each lane the goal, what was changed, and how you verified it; pass their verdicts into goal_complete.`,

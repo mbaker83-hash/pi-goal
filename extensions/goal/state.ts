@@ -97,6 +97,7 @@ export type GoalCommandAction =
   | { action: 'set'; text: string }
   | { action: 'clear' }
   | { action: 'status' }
+  | { action: 'configure' }
 
 const CLEAR_WORDS = new Set(['stop', 'clear', 'off', 'abort'])
 
@@ -105,6 +106,7 @@ export function parseGoalCommand(args: string | undefined): GoalCommandAction {
   if (!trimmed) return { action: 'clear' }
   const word = (trimmed.split(/\s+/)[0] ?? '').toLowerCase()
   if (word === 'status') return { action: 'status' }
+  if (word === 'configure') return { action: 'configure' }
   if (CLEAR_WORDS.has(word)) return { action: 'clear' }
   return { action: 'set', text: trimmed }
 }

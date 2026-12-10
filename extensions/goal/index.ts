@@ -6,18 +6,15 @@
  * the extension re-runs the model-supplied test commands itself (exit 0 AND
  * non-empty output, no-ops refused) and requires adversarial review — review
  * lanes when the session has the subagent tool, a recorded self-review when it
- * does not. Reviewer names come from `.pi/goal.json` (`reviewAgents`), with an
- * any-one default when unset. See README.md.
+ * does not. Reviewer names and the review model come from `.pi/goal.json`
+ * (`reviewAgents`, `reviewModel`), with an any-one default when unset;
+ * `/goal configure` edits both interactively. See README.md.
  */
 
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import {
-  CONFIG_DIR_NAME,
-  type ExtensionAPI,
-  type ExtensionContext,
-} from '@earendil-works/pi-coding-agent'
+import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { type Static, Type } from 'typebox'
+import { checkConfiguredReviewModel, currentModelId, readGoalConfig } from './config.ts'
+import { runConfigureMenu } from './configure.ts'
 import {
   checkDifferentModel,
   createShellRunner,
@@ -88,35 +85,6 @@ const goalCompleteSchema = Type.Object({
 })
 type GoalCompleteInput = Static<typeof goalCompleteSchema>
 
-export interface GoalConfig {
-  /** Reviewer agent names required by the gate; empty = the any-one rule. */
-  reviewAgents: string[]
-}
-
-const EMPTY_CONFIG: GoalConfig = { reviewAgents: [] }
-
-/**
- * Project-local configuration from `<cwd>/<CONFIG_DIR_NAME>/goal.json`, read
- * only for trusted projects. An absent file or field yields the defaults.
- */
-export function readGoalConfig(ctx: ExtensionContext): GoalConfig {
-  if (!ctx.isProjectTrusted()) return EMPTY_CONFIG
-  try {
-    const raw = readFileSync(join(ctx.cwd, CONFIG_DIR_NAME, 'goal.json'), 'utf8')
-    const parsed: unknown = JSON.parse(raw)
-    if (!parsed || typeof parsed !== 'object') return EMPTY_CONFIG
-    const reviewAgents = (parsed as { reviewAgents?: unknown }).reviewAgents
-    if (!Array.isArray(reviewAgents)) return EMPTY_CONFIG
-    return {
-      reviewAgents: reviewAgents
-        .filter((agent): agent is string => typeof agent === 'string' && agent.trim() !== '')
-        .map((agent) => agent.trim()),
-    }
-  } catch {
-    return EMPTY_CONFIG
-  }
-}
-
 /**
  * Whether the session has the subagent tool. Checked at goal-set and at gate
  * time — the tool set can change between the two; gate time is authoritative.
@@ -135,10 +103,6 @@ function notifyUser(
     return
   }
   console.info(message)
-}
-
-function currentModelId(ctx: ExtensionContext): string | undefined {
-  return ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined
 }
 
 /** Available models in the session that are genuinely different models. */
@@ -206,17 +170,23 @@ function completionNotice(completion: AcceptedCompletion): string {
 export default function (pi: ExtensionAPI) {
   pi.registerCommand('goal', {
     description:
-      'Set an autonomous goal loop with a verification gate: /goal <text> | stop | status',
+      'Set an autonomous goal loop with a verification gate: /goal <text> | stop | status | configure',
     getArgumentCompletions: (prefix: string) => {
       const items = [
         { value: 'stop', label: 'stop — clear the goal' },
         { value: 'status', label: 'status — show the goal and iteration count' },
+        { value: 'configure', label: 'configure — interactive configuration menu' },
       ]
-      if (!prefix || 'status'.startsWith(prefix.toLowerCase())) return items
-      return null
+      if (!prefix) return items
+      const matched = items.filter((item) => item.value.startsWith(prefix.toLowerCase()))
+      return matched.length > 0 ? matched : null
     },
     handler: async (args, ctx) => {
       const parsed = parseGoalCommand(args)
+      if (parsed.action === 'configure') {
+        await runConfigureMenu(ctx)
+        return
+      }
       if (parsed.action === 'status') {
         const goal = getGoal()
         notifyUser(
@@ -245,10 +215,12 @@ export default function (pi: ExtensionAPI) {
         'Goal set — the agent loops until goal_complete passes the verification gate. Esc aborts.',
         'info',
       )
+      const config = readGoalConfig(ctx)
       const instructions = goalInstructions(parsed.text, 0, [], {
-        reviewAgents: readGoalConfig(ctx).reviewAgents,
+        reviewAgents: config.reviewAgents,
         hasSubagentTool: hasSubagentTool(pi),
         alternateModel: firstAlternateModel(ctx),
+        configuredReviewModel: config.reviewModel,
       })
       pi.sendUserMessage(instructions, { deliverAs: 'steer' })
     },
@@ -312,7 +284,8 @@ export default function (pi: ExtensionAPI) {
       }
     }
     const input = event.input as Partial<GoalCompleteInput>
-    const { reviewAgents } = readGoalConfig(ctx)
+    const config = readGoalConfig(ctx)
+    const { reviewAgents, reviewModel: configuredReviewModel } = config
     const hasSubagent = hasSubagentTool(pi)
 
     let reviewMode: AcceptedCompletion['reviewMode']
@@ -330,6 +303,15 @@ export default function (pi: ExtensionAPI) {
         recordRefusal(pi, 'review', reviewCheck.reason)
         updateWidget(ctx, 'review gate refused')
         return { block: true, reason: reviewCheck.reason }
+      }
+
+      const configuredCheck = configuredReviewModel
+        ? checkConfiguredReviewModel(input.reviewModel, configuredReviewModel)
+        : { ok: true }
+      if (!configuredCheck.ok) {
+        recordRefusal(pi, 'model', configuredCheck.reason)
+        updateWidget(ctx, 'different-model refused')
+        return { block: true, reason: configuredCheck.reason }
       }
 
       const modelCheck = checkDifferentModel(
@@ -399,10 +381,12 @@ export default function (pi: ExtensionAPI) {
     if (!goal) return
     incrementIteration()
     const findings = takeFindings()
+    const config = readGoalConfig(ctx)
     const reminder = goalInstructions(goal.goal, goal.iteration, findings, {
-      reviewAgents: readGoalConfig(ctx).reviewAgents,
+      reviewAgents: config.reviewAgents,
       hasSubagentTool: hasSubagentTool(pi),
       alternateModel: firstAlternateModel(ctx),
+      configuredReviewModel: config.reviewModel,
     })
     pi.appendEntry(ENTRY_ITERATION, {
       iteration: goal.iteration,

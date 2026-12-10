@@ -46,7 +46,7 @@ not installed, the review half relaxes to a recorded `selfReview` and the comple
 [`extensions/goal/README.md`](extensions/goal/README.md) for the full gate, configuration and
 widget documentation.
 
-## Install (once published)
+## Install
 
 ```bash
 pi install npm:@mbaker83/pi-goal
@@ -54,16 +54,6 @@ pi install git:github.com/mbaker83-hash/pi-goal@v0.2.0
 ```
 
 Or try without installing: `pi -e npm:@mbaker83/pi-goal` / `pi -e ./extensions/goal/index.ts`.
-
-## Similar packages
-
-- **[pi-goal-x](https://www.npmjs.com/package/pi-goal-x)** (tmonk) ships a full goal manager: task
-  lists with progress bars, elapsed-time and token counters, persistence across restarts,
-  pause/resume, an auditor toggle, and `/goal` tweak commands. If you want planning and tracking,
-  use it — this extension deliberately ships none of that.
-- The difference: goal managers **plan and track**; this extension **enforces** — the loop ends
-  when the evidence says so (test commands re-run by the extension itself, adversarial review
-  verdicts), not when the model says so.
 
 ## Development
 

@@ -25,7 +25,7 @@
   as `M:SS` below an hour, `H:MM` above; the clock starts at `/goal` and is cleared with the goal.
   Wired at goal set, every loop iteration, every gate refusal; removed on completion, abort and
   `/goal stop`.
-- README: widget documentation and a "Similar packages" section crediting pi-goal-x.
+- README: widget documentation.
 
 ## [0.1.0] - 2026-12-09
 

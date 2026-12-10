@@ -13,20 +13,22 @@ requires adversarial review verdicts before `goal_complete` is accepted.
 ```
 
 - The only exits: the gate passes, **Esc** (abort), or `/goal stop`. No iteration or token caps.
-- The widget shows `◉ goal (iter N): <text> — <status>`; the session file records one entry per
-  iteration, every gate refusal, and the completion.
+- A status widget above the editor shows the goal, the iteration count, elapsed time, the gate
+  state and the last refusal while the loop runs.
+- The session file records one entry per iteration, every gate refusal, and the completion.
 
 See [`extensions/goal/README.md`](extensions/goal/README.md) for the full command, gate and
 bookkeeping documentation.
 
 ## Status: pre-release
 
-This is the household build, published as a public snapshot ahead of the public-readiness
-amendments specced in **[#1](https://github.com/mbaker83-hash/pi-goal/issues/1)**: the current gate
-hard-requires the household's named reviewer agents (`claim-verifier`, `reviewer`) and assumes the
-`pi-subagents` extension for the review route. The amendments make reviewer names configurable and
-gate the review requirement on pi-subagents instead of household specifics. Until then, do not
-install third-party builds of this extension expecting the household gate semantics.
+The public-readiness amendments from
+**[#1](https://github.com/mbaker83-hash/pi-goal/issues/1)** have landed: the gate's reviewer names
+are configuration (`.pi/goal.json` `reviewAgents`, with an any-one default), the review requirement
+is gated on the presence of the `subagent` tool (a recorded `selfReview` is required when it is
+absent), and the code and docs are provider-agnostic. See
+[`extensions/goal/README.md`](extensions/goal/README.md) for the full gate, configuration and
+widget documentation.
 
 ## Install (once published)
 

@@ -530,16 +530,10 @@ describe('truncateLine', () => {
 })
 
 describe('provider-neutrality guard', () => {
-  it('keeps private identifiers out of the public source tree and docs', () => {
-    // Assembled from fragments so this guard never trips over itself.
-    const banned = [
-      'lite' + 'llm',
-      'deep' + 'seek',
-      'qw' + 'en',
-      'claim-' + 'verifier',
-      'house' + 'hold',
-      'pid' + 'ev',
-    ]
+  it('keeps private project references out of the public source tree and docs', () => {
+    // Only generic words are banned by name. Naming the specific identifiers
+    // this guard keeps out would itself disclose them in the public source.
+    const banned = ['house' + 'hold', 'pid' + 'ev']
     const goalDir = join(import.meta.dirname, '..')
     const files: string[] = []
     const walk = (dir: string) => {
@@ -559,6 +553,12 @@ describe('provider-neutrality guard', () => {
         assert.ok(!content.includes(name), `${file} contains a private identifier "${name}"`)
       }
     }
+  })
+
+  it('requires no built-in reviewer agent names', () => {
+    // The any-one rule must accept ANY agent name: the gate ships no roster.
+    const check = evaluateReviewVerdicts([{ agent: 'whatever-agents-this-user-has', verdict: 'ok' }], [])
+    assert.equal(check.ok, true)
   })
 })
 

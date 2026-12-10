@@ -154,5 +154,5 @@ npm test
 Covers gate acceptance and refusal (non-zero exit, empty output, no-op, missing commands), verdict
 handling (per-agent enforcement and the any-one rule), the different-model rule, self-review mode,
 project-config reading, the status widget (lines, elapsed format, refusal line), command parsing,
-reminder content, the household-name guard, and registration shape. The real shell-runner path
+reminder content, the provider-neutrality guard, and registration shape. The real shell-runner path
 (including its timeout) is exercised with actual `node` spawns.

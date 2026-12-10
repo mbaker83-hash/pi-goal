@@ -349,6 +349,8 @@ describe('parseGoalCommand', () => {
     assert.deepEqual(parseGoalCommand('stop'), { action: 'clear' })
     assert.deepEqual(parseGoalCommand('clear'), { action: 'clear' })
     assert.deepEqual(parseGoalCommand('STATUS'), { action: 'status' })
+    assert.deepEqual(parseGoalCommand('configure'), { action: 'configure' })
+    assert.deepEqual(parseGoalCommand('Configure'), { action: 'configure' })
     assert.deepEqual(parseGoalCommand('implement feature X'), {
       action: 'set',
       text: 'implement feature X',
@@ -893,6 +895,12 @@ describe('extension registration', () => {
       rpcCtx(),
     )) as { block?: boolean } | undefined
     assert.equal(result?.block, true)
+  })
+
+  it('dispatches /goal configure to the menu without setting a goal', async () => {
+    const { commandHandlers } = setup()
+    await commandHandlers.get('goal')?.('configure', rpcCtx())
+    assert.equal(getGoal(), null)
   })
 
   it('wires the widget at goal set, gate refusal and clear', async () => {

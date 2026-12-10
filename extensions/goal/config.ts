@@ -24,7 +24,7 @@ export interface GoalConfig {
 
 export const EMPTY_CONFIG: GoalConfig = { reviewAgents: [] }
 
-function freshEmptyConfig(): GoalConfig {
+export function freshEmptyConfig(): GoalConfig {
   return { ...EMPTY_CONFIG }
 }
 

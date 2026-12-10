@@ -14,7 +14,7 @@ import {
   configPath,
   currentModelId,
   discoverAgentNames,
-  EMPTY_CONFIG,
+  freshEmptyConfig,
   modelChoiceIds,
   readGoalConfig,
   resetGoalConfig,
@@ -66,7 +66,7 @@ export async function runConfigureMenu(ctx: ExtensionContext): Promise<void> {
       )
       if (confirmed) {
         resetGoalConfig(ctx.cwd)
-        config = { ...EMPTY_CONFIG }
+        config = freshEmptyConfig()
         ctx.ui.notify('Configuration reset.', 'info')
       }
     } else {

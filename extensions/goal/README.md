@@ -140,15 +140,15 @@ goal-manager extensions).
 ## Install
 
 Copy or symlink this directory into your pi extensions directory (e.g.
-`~/.pi/agent/extensions/goal`), then `/reload`. Once published, `pi install npm:pi-goal` will work
-too (npm name pending; see issue #1).
+`~/.pi/agent/extensions/goal`), then `/reload`. Once published, `pi install npm:@mbaker83/pi-goal`
+will work too.
 
 Quick test without installing: `pi -e ./extensions/goal/index.ts`.
 
 ## Tests
 
 ```bash
-node --test extensions/goal/test/
+npm test
 ```
 
 Covers gate acceptance and refusal (non-zero exit, empty output, no-op, missing commands), verdict

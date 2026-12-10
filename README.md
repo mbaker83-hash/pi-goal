@@ -20,7 +20,7 @@ requires adversarial review verdicts before `goal_complete` is accepted.
 See [`extensions/goal/README.md`](extensions/goal/README.md) for the full command, gate and
 bookkeeping documentation.
 
-## Status: pre-release
+## Status
 
 The public-readiness amendments from
 **[#1](https://github.com/mbaker83-hash/pi-goal/issues/1)** have landed: the gate's reviewer names
@@ -33,11 +33,11 @@ widget documentation.
 ## Install (once published)
 
 ```bash
-pi install npm:pi-goal        # npm name pending; see issue #1
-pi install git:github.com/mbaker83-hash/pi-goal@v0.1.0
+pi install npm:@mbaker83/pi-goal
+pi install git:github.com/mbaker83-hash/pi-goal@v0.2.0
 ```
 
-Or try without installing: `pi -e npm:pi-goal` / `pi -e ./extensions/goal/index.ts`.
+Or try without installing: `pi -e npm:@mbaker83/pi-goal` / `pi -e ./extensions/goal/index.ts`.
 
 ## Similar packages
 
@@ -53,7 +53,7 @@ Or try without installing: `pi -e npm:pi-goal` / `pi -e ./extensions/goal/index.
 
 ```bash
 npm install
-npm run check    # typecheck + node --test extensions/goal/test/ + biome
+npm run check    # typecheck + npm test + biome
 ```
 
 Contributions: fork, branch, PR. `main` is protected — PRs require CI green and a review

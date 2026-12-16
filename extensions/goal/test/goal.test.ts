@@ -11,7 +11,9 @@ import {
   evaluateReviewVerdicts,
   filterAlternateModels,
   isNoOpCommand,
+  resolveTestShell,
   runTestCommands,
+  shellLabel,
 } from '../gate.ts'
 import goalExtension from '../index.ts'
 import {
@@ -121,7 +123,188 @@ describe('runTestCommands', () => {
   it('the real shell runner enforces its timeout', async () => {
     const runner = createShellRunner({ cwd: tmpdir(), timeoutMs: 500 })
     const result = await runner(`node -e "setTimeout(() => {}, 30000)"`)
-    assert.notEqual(result.code, 0)
+    assert.equal(result.code, 124)
+    assert.match(result.output, /timed out/i)
+  })
+})
+
+describe('test gate shell contract', () => {
+  it('resolves the default gate shell to bash, never cmd.exe', () => {
+    const resolved = resolveTestShell()
+    assert.equal(resolved.fallbackWarning, undefined)
+    assert.equal(shellLabel(resolved.shell), 'bash')
+  })
+
+  it('runs bash syntax (BASH_VERSION, pipes, grep) in the requested cwd', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'goal-runner-'))
+    writeFileSync(join(cwd, 'cwd-marker.txt'), 'cwd-marker\n')
+    const runner = createShellRunner({ cwd })
+
+    const version = await runner(`test -n "\${BASH_VERSION:-}" && echo bash-ok`)
+    assert.equal(version.code, 0)
+    assert.match(version.output, /bash-ok/)
+
+    const piped = await runner(`printf 'alpha\\nbeta\\n' | grep -m1 beta`)
+    assert.equal(piped.code, 0)
+    assert.match(piped.output, /beta/)
+
+    const marker = await runner(`test -f cwd-marker.txt && cat cwd-marker.txt`)
+    assert.equal(marker.code, 0)
+    assert.match(marker.output, /cwd-marker/)
+  })
+
+  it('honours an explicit shellPath override', () => {
+    const resolved = resolveTestShell()
+    if (!resolved.shell.includes('/') && !resolved.shell.includes('\\')) return
+    const overridden = resolveTestShell(resolved.shell)
+    assert.equal(overridden.shell, resolved.shell)
+    assert.equal(overridden.fallbackWarning, undefined)
+    assert.deepEqual(overridden.args, resolved.args)
+  })
+
+  it('aborts a running command through the AbortSignal', async () => {
+    const controller = new AbortController()
+    const runner = createShellRunner({ cwd: tmpdir(), signal: controller.signal })
+    setTimeout(() => controller.abort(), 100)
+    const result = await runner(`node -e "setTimeout(() => {}, 30000)"`)
+    assert.equal(result.code, 130)
+    assert.match(result.output, /aborted/i)
+  })
+})
+
+describe('test shell fallback', () => {
+  it('falls back to the platform shell with a warning when bash cannot be resolved', () => {
+    const missing = join(tmpdir(), 'goal-no-such-shell')
+    const resolved = resolveTestShell(missing)
+    assert.ok(resolved.fallbackWarning)
+    assert.match(resolved.fallbackWarning ?? '', /fell back to the platform shell/)
+    assert.ok((resolved.fallbackWarning ?? '').includes(missing))
+    const expectedShell = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh'
+    assert.equal(resolved.shell, expectedShell)
+    assert.equal(shellLabel(resolved.shell), process.platform === 'win32' ? 'cmd' : 'sh')
+    assert.equal(resolved.commandTransport, 'argv')
+  })
+
+  it('runs through the fallback shell and surfaces the warning in refusals', async () => {
+    const cwd = tmpdir()
+    const missing = join(cwd, 'goal-no-such-shell')
+    const resolved = resolveTestShell(missing)
+    const runner = createShellRunner({ cwd, shellPath: missing })
+
+    const passing = await runner(`node -e "console.log('fallback ok')"`)
+    assert.equal(passing.code, 0)
+    assert.match(passing.output, /fallback ok/)
+
+    const check = await runTestCommands([`node -e "process.exit(4)"`], runner, {
+      shell: shellLabel(resolved.shell),
+      cwd,
+      fallbackWarning: resolved.fallbackWarning,
+    })
+    assert.equal(check.ok, false)
+    const reason = check.reason ?? ''
+    assert.match(reason, /Warning: bash could not be resolved/)
+    assert.ok(reason.includes(missing))
+    assert.ok(
+      reason.includes(`under ${shellLabel(resolved.shell)} in ${cwd} and they did not pass`),
+    )
+  })
+})
+
+describe('test gate refusal context', () => {
+  const context = { shell: 'bash', cwd: 'D:\\Workspaces\\artex' }
+
+  it('names the shell and cwd in a failing-command refusal', async () => {
+    const check = await runTestCommands(
+      ['npm test'],
+      async () => ({ code: 1, output: 'Error: 3 tests failed' }),
+      context,
+    )
+    assert.equal(check.ok, false)
+    const reason = check.reason ?? ''
+    assert.ok(
+      reason.startsWith(
+        'Gate refused: the extension re-ran the test commands itself under bash in D:\\Workspaces\\artex and they did not pass.',
+      ),
+    )
+    assert.match(reason, /3 tests failed/)
+    assert.doesNotMatch(reason, /shell-dialect mismatch/i)
+  })
+
+  it('includes the context in no-op and empty-list refusals', async () => {
+    const okRun = async () => ({ code: 0, output: 'ok' })
+    const noop = await runTestCommands(['echo ok'], okRun, context)
+    assert.equal(noop.ok, false)
+    assert.match(noop.reason ?? '', /under bash in D:\\Workspaces\\artex/)
+    const empty = await runTestCommands([], okRun, context)
+    assert.equal(empty.ok, false)
+    assert.match(empty.reason ?? '', /under bash in D:\\Workspaces\\artex/)
+  })
+
+  it('keeps the original wording when no context is supplied', async () => {
+    const check = await runTestCommands(['npm test'], async () => ({ code: 1, output: 'boom' }))
+    assert.equal(
+      check.reason?.split('\n')[0],
+      'Gate refused: the extension re-ran the test commands itself and they did not pass.',
+    )
+  })
+})
+
+describe('shell-dialect mismatch hint', () => {
+  const context = { shell: 'bash', cwd: '/tmp/project' }
+  const failing = (output: string) => async () => ({ code: 1, output })
+
+  it('detects cmd.exe "is not recognized" output and explains compatible commands', async () => {
+    const check = await runTestCommands(
+      ['cat x | grep x'],
+      failing(
+        "'grep' is not recognized as an internal or external command,\noperable program or batch file.",
+      ),
+      context,
+    )
+    assert.equal(check.ok, false)
+    const reason = check.reason ?? ''
+    assert.match(reason, /shell-dialect mismatch/i)
+    assert.match(reason, /under bash/)
+    assert.match(reason, /script file/i)
+    assert.match(reason, /bash script\.sh/)
+    assert.match(reason, /powershell -File script\.ps1/)
+    assert.match(reason, /testShell/)
+  })
+
+  it('detects WSL relay errors', async () => {
+    const check = await runTestCommands(
+      ['shopt -s lastpipe'],
+      failing(
+        'WSL Relay ERROR: CreateProcessCommon: execvpe(/bin/bash) failed: No such file or directory',
+      ),
+      context,
+    )
+    assert.equal(check.ok, false)
+    assert.match(check.reason ?? '', /shell-dialect mismatch/i)
+    assert.match(check.reason ?? '', /testShell/)
+  })
+
+  it('detects cmd.exe "<<" redirection errors', async () => {
+    const check = await runTestCommands(
+      ['cat <<< "$x"'],
+      failing('<< was unexpected at this time.'),
+      context,
+    )
+    assert.equal(check.ok, false)
+    assert.match(check.reason ?? '', /shell-dialect mismatch/i)
+  })
+
+  it('does not add the hint for ordinary test failures', async () => {
+    const check = await runTestCommands(
+      ['node --test'],
+      failing('Error: 3 tests failed\n  expected 2 got 3'),
+      context,
+    )
+    assert.equal(check.ok, false)
+    const reason = check.reason ?? ''
+    assert.doesNotMatch(reason, /shell-dialect mismatch/i)
+    assert.doesNotMatch(reason, /testShell/)
+    assert.doesNotMatch(reason, /script file/i)
   })
 })
 
@@ -400,6 +583,35 @@ describe('readGoalConfig', () => {
     )
     assert.deepEqual(readGoalConfig(ctx(dir, true)), { reviewAgents: ['verifier'] })
   })
+
+  it('accepts a config carrying only testShell and trims it', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'goal-config-'))
+    mkdirSync(join(dir, CONFIG_DIR_NAME))
+    writeFileSync(
+      join(dir, CONFIG_DIR_NAME, 'goal.json'),
+      JSON.stringify({ testShell: '  /opt/bash  ' }),
+    )
+    assert.deepEqual(readGoalConfig(ctx(dir, true)), {
+      reviewAgents: [],
+      testShell: '/opt/bash',
+    })
+  })
+
+  it('ignores blank and non-string testShell values', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'goal-config-'))
+    mkdirSync(join(dir, CONFIG_DIR_NAME))
+    const write = (value: unknown) =>
+      writeFileSync(
+        join(dir, CONFIG_DIR_NAME, 'goal.json'),
+        JSON.stringify({ reviewAgents: [], testShell: value }),
+      )
+    write('')
+    assert.deepEqual(readGoalConfig(ctx(dir, true)), { reviewAgents: [] })
+    write('   ')
+    assert.deepEqual(readGoalConfig(ctx(dir, true)), { reviewAgents: [] })
+    write(42)
+    assert.deepEqual(readGoalConfig(ctx(dir, true)), { reviewAgents: [] })
+  })
 })
 
 describe('goalInstructions', () => {
@@ -464,6 +676,19 @@ describe('goalInstructions', () => {
       hasSubagentTool: true,
     })
     assert.doesNotMatch(text, /Findings to address/)
+  })
+
+  it('states the shell contract in both subagent and self modes', () => {
+    for (const hasSubagentTool of [true, false]) {
+      const text = goalInstructions('goal text', 1, [], { reviewAgents: [], hasSubagentTool })
+      assert.match(text, /bash \(Pi's shell\)/)
+      assert.match(text, /working directory/)
+      assert.match(text, /15-minute/)
+      assert.match(text, /script file/)
+      assert.match(text, /bash script\.sh/)
+      assert.match(text, /powershell -File script\.ps1/)
+      assert.match(text, /testShell/)
+    }
   })
 })
 
@@ -581,7 +806,10 @@ describe('provider-neutrality guard', () => {
 })
 
 describe('extension registration', () => {
-  function setup(allTools: readonly string[] = ['read', 'bash', 'subagent']) {
+  function setup(
+    allTools: readonly string[] = ['read', 'bash', 'subagent'],
+    settings: Record<string, unknown> = {},
+  ) {
     clearGoal()
     takeCompletion()
     const commands: Array<{ name: string; description?: string }> = []
@@ -612,6 +840,7 @@ describe('extension registration', () => {
       },
       getActiveTools: () => [...activeTools],
       getAllTools: () => allTools.map((name) => ({ name })),
+      getSettings: () => settings,
     } as unknown as ExtensionAPI
 
     goalExtension(fakePi)
@@ -628,6 +857,19 @@ describe('extension registration', () => {
       model: { provider: 'provider-a', id: 'model-x' },
       scopedModels: [],
       modelRegistry: { getAvailable: () => [{ provider: 'provider-a', id: 'model-y' }] },
+      ui: { setWidget: () => {}, notify: () => {} },
+    }) as never
+
+  /** A trusted project context rooted at `dir`. */
+  const trustedCtx = (dir: string) =>
+    ({
+      cwd: dir,
+      signal: undefined,
+      hasUI: false,
+      isProjectTrusted: () => true,
+      model: { provider: 'provider-a', id: 'model-x' },
+      scopedModels: [],
+      modelRegistry: { getAvailable: () => [] },
       ui: { setWidget: () => {}, notify: () => {} },
     }) as never
 
@@ -895,6 +1137,84 @@ describe('extension registration', () => {
       rpcCtx(),
     )) as { block?: boolean } | undefined
     assert.equal(result?.block, true)
+  })
+
+  it('tool_call refusal names the gate shell and session cwd', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'goal-gate-'))
+    const { handlers } = setup(['read', 'bash'])
+    setGoal('test goal')
+    const result = (await handlers.get('tool_call')?.(
+      {
+        toolName: 'goal_complete',
+        input: {
+          testCommands: [`node -e "process.exit(2)"`],
+          selfReview: 'Reviewed the diff.',
+        },
+      } as never,
+      trustedCtx(dir),
+    )) as { block?: boolean; reason?: string } | undefined
+    assert.equal(result?.block, true)
+    const label = shellLabel(resolveTestShell().shell)
+    assert.ok(
+      (result?.reason ?? '').includes(
+        `Gate refused: the extension re-ran the test commands itself under ${label} in ${dir} and they did not pass.`,
+      ),
+    )
+    clearGoal()
+  })
+
+  it('tool_call feeds goal.json testShell to the runner and surfaces fallback warnings', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'goal-gate-shell-'))
+    mkdirSync(join(dir, CONFIG_DIR_NAME))
+    const missingShell = join(dir, 'no-such-shell.exe')
+    writeFileSync(
+      join(dir, CONFIG_DIR_NAME, 'goal.json'),
+      JSON.stringify({ testShell: missingShell }),
+    )
+    // The project's testShell must beat the session shellPath setting.
+    const sessionShell = join(dir, 'session-shell.exe')
+    const { handlers } = setup(['read', 'bash'], { shellPath: sessionShell })
+    setGoal('test goal')
+    const result = (await handlers.get('tool_call')?.(
+      {
+        toolName: 'goal_complete',
+        input: {
+          testCommands: [`node -e "process.exit(3)"`],
+          selfReview: 'Reviewed the diff.',
+        },
+      } as never,
+      trustedCtx(dir),
+    )) as { block?: boolean; reason?: string } | undefined
+    assert.equal(result?.block, true)
+    const reason = result?.reason ?? ''
+    assert.ok(reason.includes('Warning: bash could not be resolved'))
+    assert.ok(reason.includes(missingShell))
+    assert.ok(!reason.includes(sessionShell))
+    const fallbackLabel = shellLabel(resolveTestShell(missingShell).shell)
+    assert.ok(reason.includes(`under ${fallbackLabel} in ${dir} and they did not pass`))
+    clearGoal()
+  })
+
+  it('tool_call uses the session shellPath setting when goal.json has no testShell', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'goal-gate-setting-'))
+    const sessionShell = join(dir, 'no-such-session-shell.exe')
+    const { handlers } = setup(['read', 'bash'], { shellPath: sessionShell })
+    setGoal('test goal')
+    const result = (await handlers.get('tool_call')?.(
+      {
+        toolName: 'goal_complete',
+        input: {
+          testCommands: [`node -e "process.exit(3)"`],
+          selfReview: 'Reviewed the diff.',
+        },
+      } as never,
+      trustedCtx(dir),
+    )) as { block?: boolean; reason?: string } | undefined
+    assert.equal(result?.block, true)
+    const reason = result?.reason ?? ''
+    assert.ok(reason.includes('Warning: bash could not be resolved'))
+    assert.ok(reason.includes(sessionShell))
+    clearGoal()
   })
 
   it('dispatches /goal configure to the menu without setting a goal', async () => {

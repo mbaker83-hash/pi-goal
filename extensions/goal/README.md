@@ -50,11 +50,15 @@ is pi's own widget rendering; the extension supplies the lines.
 
 ## Configuration
 
-The gate's reviewer names and review model come from the project's `<config dir>/goal.json`
-(`.pi/goal.json` by default), read only for trusted projects:
+The gate's reviewer names, review model and test shell come from the project's
+`<config dir>/goal.json` (`.pi/goal.json` by default), read only for trusted projects:
 
 ```json
-{ "reviewAgents": ["my-verifier", "my-reviewer"], "reviewModel": "provider-x/model-y" }
+{
+  "reviewAgents": ["my-verifier", "my-reviewer"],
+  "reviewModel": "provider-x/model-y",
+  "testShell": "/path/to/bash"
+}
 ```
 
 - **Absent or empty `reviewAgents` (the default):** the **any-one rule** — at least one `ok`
@@ -66,6 +70,10 @@ The gate's reviewer names and review model come from the project's `<config dir>
   `reviewModel` to match (bare model-id comparison, so a second provider route to the same model
   id satisfies it). Unset, the first reachable alternate model is auto-picked. Ignored in self
   mode.
+- **`testShell` (optional):** path to the bash-compatible shell the gate runs `testCommands` with
+  (passed to Pi's shell resolution). Unset, the gate uses Pi's default bash resolution, then the
+  session's `shellPath` setting if one is configured. See
+  [the gate's shell contract](#1-working-tests-proven-by-the-extension).
 
 ### /goal configure
 
@@ -82,7 +90,11 @@ exact file path + JSON shape to edit by hand):
    session is refused with the different-model rule explained. **Clear** removes the setting.
 3. **Reset** — delete `<config dir>/goal.json` (back to defaults) after a confirmation.
 4. **Exit** — shows the exact JSON that will be written, confirms, then writes
-   `<config dir>/goal.json`. Refused with an explanation when the project is not trusted.
+   `<config dir>/goal.json` (preserving any `testShell` already in the file). Refused with an
+   explanation when the project is not trusted.
+
+In sessions without UI the manual instructions include `testShell` in the JSON shape and explain
+how to edit it by hand.
 
 ## The verification gate
 
@@ -94,15 +106,35 @@ never appears in the system prompt's tool list. The gate refuses the call (`{ bl
 ### 1. Working tests, proven by the extension
 
 The model supplies `testCommands` (shell commands that verify the implemented work) plus `covered`.
-The extension **re-runs those commands itself** (`node:child_process` `exec`, session cwd, 15-minute
-per-command timeout, output captured) and requires exit code 0 **and** non-empty output from every
-command. A command that looks like a no-op — starting with `true`, `false`, `:`, `exit`, `echo`,
-`printf`, `pwd` or `sleep` (after stripping `VAR=value` prefixes) — is refused without running. A
-compound command is a no-op only when **every** segment is: `echo ok && npm test` passes the check,
-but the obvious gaming route `echo done && exit 0` does not. A gate that cannot fail is not a gate.
+The extension **re-runs those commands itself** through Pi's own shell resolution — **bash by
+default** (Git Bash on Windows, bash on Unix: the same shell Pi's bash tool uses, honouring its
+argv, `PI_BASH_COMMAND` env and stdin transports) — in the **session cwd**, with a **15-minute
+timeout per command**, capturing stdout+stderr (capped at ~32 MiB). It requires exit code 0
+**and** non-empty output from every command.
 
-On refusal the captured output becomes the block reason and is queued as a finding; the next
-reminder carries it back to the model and the loop continues.
+If bash cannot be resolved (no bash installed, or a configured `testShell`/`shellPath` that does
+not exist), the gate falls back to the platform shell (`cmd.exe /d /s /c` on Windows, `/bin/sh -c`
+on Unix), records a fallback warning that is surfaced in the refusal reason and as a UI warning,
+and still requires a passing run. `testShell` in `goal.json` overrides the shell; otherwise the
+session's `shellPath` setting is used when set; otherwise Pi's bash resolution is the default.
+Put complex checks in a script file and invoke it explicitly (`bash script.sh` or
+`powershell -File script.ps1`) so the command stays shell-dialect-proof.
+
+A command that looks like a no-op — starting with `true`, `false`, `:`, `exit`, `echo`, `printf`,
+`pwd` or `sleep` (after stripping `VAR=value` prefixes) — is refused without running. A compound
+command is a no-op only when **every** segment is: `echo ok && npm test` passes the check, but the
+obvious gaming route `echo done && exit 0` does not. A gate that cannot fail is not a gate.
+
+On refusal the block reason names the shell and cwd the gate used (for example `Gate refused: the
+extension re-ran the test commands itself under bash in D:\Workspaces\artex and they did not
+pass.`), includes the captured output, and is queued as a finding; the next reminder carries it
+back to the model and the loop continues. When the captured output looks like a shell-dialect
+mismatch — `is not recognized as an internal or external command`, a WSL relay error (`WSL Relay
+ERROR` / `execvpe(/bin/bash)`), or `<< was unexpected at this time` — the refusal adds a hint that
+the gate's shell differs from what the command assumed, how to write a compatible command (put
+complex checks in a script file and invoke it explicitly, e.g. `bash script.sh` or
+`powershell -File script.ps1`), and that `testShell` in `goal.json` can override the shell.
+Ordinary test failures do not get the hint.
 
 The heuristic is cheap by design: `cd tests && npm test` is not judged a no-op (one real segment
 saves it) but still has to exit 0 with output.
@@ -177,9 +209,13 @@ Quick test without installing: `pi -e ./extensions/goal/index.ts`.
 npm test
 ```
 
-Covers gate acceptance and refusal (non-zero exit, empty output, no-op, missing commands), verdict
-handling (per-agent enforcement and the any-one rule), the different-model rule, configured-`reviewModel` enforcement, self-review mode, project-config reading (including the review-model
-field and write/reset), configure-menu behaviour (agent discovery, model choices, driving-model
-refusal, untrusted refusal, no-UI instructions), the status widget (lines, elapsed format, refusal
-line), command parsing, reminder content, the provider-neutrality guard, and registration shape.
-The real shell-runner path (including its timeout) is exercised with actual `node` spawns.
+Covers gate acceptance and refusal (non-zero exit, empty output, no-op, missing commands), the
+shell contract (bash default with `BASH_VERSION`/pipes/grep, session cwd, timeout and abort,
+platform-shell fallback with warning, refusal context shell/cwd, shell-dialect mismatch hints),
+verdict handling (per-agent enforcement and the any-one rule), the different-model rule,
+configured-`reviewModel` enforcement, self-review mode, project-config reading (including
+`reviewModel` and `testShell`, write/reset and menu preservation), configure-menu behaviour (agent
+discovery, model choices, driving-model refusal, untrusted refusal, no-UI instructions), the status
+widget (lines, elapsed format, refusal line), command parsing, reminder content (including the shell
+contract), the provider-neutrality guard, and registration shape. The real shell-runner path
+(including its timeout, abort and fallback shell) is exercised with actual spawns.

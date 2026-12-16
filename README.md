@@ -5,8 +5,9 @@ loop with a built-in verification gate.
 
 Set a goal and the agent works turn after turn — no user input between turns — until the goal is
 achieved **and** the gate passes. The gate never takes the model's word: it **re-runs the
-model-supplied test commands itself** (exit 0 and non-empty output; no-op commands refused), and it
-requires adversarial review verdicts before `goal_complete` is accepted.
+model-supplied test commands itself** under Pi's bash shell by default (exit 0 and non-empty output;
+no-op commands refused), and it requires adversarial review verdicts before `goal_complete` is
+accepted.
 
 ```text
 /goal implement feature X per issue #123
@@ -33,11 +34,15 @@ bookkeeping documentation.
 
 ## Configuration
 
-The gate's reviewer names and review model come from the project's `<config dir>/goal.json`
+The gate's reviewer names, review model and test shell come from the project's `<config dir>/goal.json`
 (`.pi/goal.json` by default), read only for trusted projects:
 
 ```json
-{ "reviewAgents": ["my-verifier", "my-reviewer"], "reviewModel": "provider-x/model-y" }
+{
+  "reviewAgents": ["my-verifier", "my-reviewer"],
+  "reviewModel": "provider-x/model-y",
+  "testShell": "/path/to/bash"
+}
 ```
 
 - **Absent or empty `reviewAgents` (the default):** the **any-one rule** — at least one `ok`
@@ -46,13 +51,26 @@ The gate's reviewer names and review model come from the project's `<config dir>
   must run on this model — the loop reminder names it and the gate requires `goal_complete`'s
   `reviewModel` to match (bare model-id comparison). Unset, the first reachable alternate model is
   auto-picked. Ignored in self mode (no `subagent` tool).
+- **`testShell` (optional):** path to the bash-compatible shell the gate runs `testCommands` with.
+  Unset, the gate uses Pi's default bash resolution, then Pi's session `shellPath` setting if set.
 
-Edit both interactively with `/goal configure`: it discovers agent definitions from the standard
-agent directories (`~/.pi/agent/agents`, `~/.agents`, `<cwd>/.pi/agents`, `<cwd>/.agents` — agents
-from other sources, e.g. pi-subagents builtins, can be typed as free text), offers the session's
-available models for the review model (refusing the driving model), can reset the file, and writes
-only after showing and confirming the exact JSON. In sessions without UI it prints the current
-config and manual instructions instead.
+### Test gate shell
+
+The gate re-runs `testCommands` with the shell Pi's bash tool uses by default — bash (Git Bash on
+Windows, bash on Unix) — in the session cwd, with a 15-minute timeout per command. If bash cannot
+be resolved, it falls back to the platform shell (`cmd.exe` on Windows, `/bin/sh` elsewhere) and
+warns about the fallback. Refusals name the shell and cwd used; when the output looks like a
+shell-dialect mismatch, the refusal hints at writing a compatible command, moving complex checks
+into a script file (`bash script.sh` / `powershell -File script.ps1`), or overriding the shell with
+`testShell` in `goal.json`.
+
+Edit reviewers and the review model interactively with `/goal configure`: it discovers agent
+definitions from the standard agent directories (`~/.pi/agent/agents`, `~/.agents`,
+`<cwd>/.pi/agents`, `<cwd>/.agents` — agents from other sources, e.g. pi-subagents builtins, can be
+typed as free text), offers the session's available models for the review model (refusing the
+driving model), can reset the file, and writes only after showing and confirming the exact JSON
+(preserving any `testShell`). In sessions without UI it prints the current config and manual
+instructions (including `testShell`) instead.
 
 When the `subagent` tool is not installed, the review half relaxes to a recorded `selfReview` and
 the completion records `reviewMode: "self"` — the test gate stays hard either way. See

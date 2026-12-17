@@ -13,7 +13,7 @@ only exits are the gate passing, Esc (abort), or `/goal stop`.
 | --------------------------------- | --------------------------------------------------------------------- |
 | `/goal <text>`                    | Goal mode on. The status widget appears and the agent starts working. |
 | `/goal` (no args) or `/goal stop` | Clear the goal.                                                       |
-| `/goal status`                    | Show the current goal and iteration count.                            |
+| `/goal status`                    | Show the current goal, elapsed time and tool count.                   |
 | `/goal configure`                 | Interactive configuration menu (reviewers, review model, reset).      |
 
 A goal whose first word is `stop`, `clear`, `off`, `abort` or `configure` is treated as a command,
@@ -28,25 +28,36 @@ round returned findings — the findings to address.
 
 ## Status widget
 
-While a goal is active, a widget above the editor shows the gate state:
+While a goal is active, a bordered status widget above the editor shows live progress. The extension
+draws the box itself (Pi does not add a border around widget lines) and sizes it to the terminal —
+bounded up to 80 columns and shrinking to fit narrow terminals (default 80). Every line is exactly
+the box width; below 4 columns it falls back to plain fitted content lines with no border:
 
 ```text
-┌ goal ─────────────────────────────────────────────┐
-│ implement feature X per issue #123                │
-│ iter 4 · 8:12 · gate: working — awaiting verification │
-│ refused 2× — last refusal reason excerpt          │
-└───────────────────────────────────────────────────┘
+┌─ goal ───────────────────────────────────────────────────────────────────────┐
+│ implement feature X per issue #123                                           │
+│ elapsed 8:12 · tools 12 · gate: working — awaiting verification              │
+│ running: bash, read                                                          │
+│ refused 2× — tests failed: 3 assertions                                      │
+└──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Line 1** — the goal text, truncated to ~70 characters.
-- **Line 2** — `iter N · <elapsed> · gate: <state>`, with elapsed rendered as `M:SS` below an hour
-  and `H:MM` above it, and state one of `starting`, `working — awaiting verification`,
-  `test gate refused`, `review gate refused`, `different-model refused`, `achieved`.
-- **Line 3** — only when the gate has refused at least once: `refused N× — <last reason excerpt>`.
+- **Top border** — labelled `goal`.
+- **Line 1** — the goal text.
+- **Line 2** — `elapsed M:SS · tools N · gate: <state>`, with elapsed rendered as `M:SS` below
+  an hour and `H:MM` above it, `tools N` the live count of work tool calls started while the goal is
+  active (`goal_complete` itself is not counted), and state one of `starting`,
+  `working — awaiting verification`, `test gate refused`, `review gate refused`,
+  `different-model refused`, `achieved`.
+- **Line 3 (optional)** — `running: <tool names>` while tools are executing, deduplicated.
+- **Line 4 (optional)** — only when the gate has refused at least once:
+  `refused N× — <last reason excerpt>`.
 
-The widget updates when the goal is set, on every loop iteration, on every gate refusal, and it is
-removed on completion, abort and `/goal stop`. The clock starts when the goal is set. The box border
-is pi's own widget rendering; the extension supplies the lines.
+Content lines are sanitized (ANSI sequences stripped, control characters and embedded newlines
+replaced with spaces), then truncated with `…` and padded by display width; at most four content
+lines plus the two borders are rendered. The widget updates when the goal is set, when a tool call
+starts or ends, at the start of each turn and loop iteration, and on every gate refusal; the clock
+starts when the goal is set. It is removed on completion, abort and `/goal stop`.
 
 ## Configuration
 
@@ -102,8 +113,12 @@ how to edit it by hand.
 
 `goal_complete` is the only way the loop ends short of abort or `/goal stop`. The tool is registered
 `defaultActive: false` with no prompt snippet — the model sees it only while a goal is set, and it
-never appears in the system prompt's tool list. The gate refuses the call (`{ block: true }` from a
-`tool_call` handler) unless **both** of these hold:
+never appears in the system prompt's tool list. On acceptance, the tool does not terminate the
+agent loop: the success result steers the model to give the user a concise final summary — what
+was accomplished, how it was verified, and any caveats (normal agent turns resume without the goal
+reminder). The goal loop itself has ended at that point: the tool is deactivated and a repeat call
+returns an error. The gate
+refuses the call (`{ block: true }` from a `tool_call` handler) unless **both** of these hold:
 
 ### 1. Working tests, proven by the extension
 
@@ -224,6 +239,8 @@ verdict handling (per-agent enforcement and the any-one rule), the different-mod
 configured-`reviewModel` enforcement, self-review mode, project-config reading (including
 `reviewModel` and `testShell`, write/reset and menu preservation), configure-menu behaviour (agent
 discovery, model choices, driving-model refusal, untrusted refusal, no-UI instructions), the status
-widget (lines, elapsed format, refusal line), command parsing, reminder content (including the shell
-contract), the provider-neutrality guard, and registration shape. The real shell-runner path
-(including its timeout, abort, output cap and fallback shell) is exercised with actual spawns.
+widget (box layout and width clamping, elapsed format, tool-call count, running tools, refusal
+line), `/goal status` and notice formatting, `goal_complete` execute behavior (no early termination,
+final-summary instruction), command parsing, reminder content (including the shell contract), the
+provider-neutrality guard, and registration shape. The real shell-runner path (including its
+timeout, abort, output cap and fallback shell) is exercised with actual spawns.

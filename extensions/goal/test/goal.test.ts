@@ -1511,12 +1511,13 @@ describe('extension registration', () => {
   }
 
   /** A UI context that records every setWidget call and renders the factory on demand. */
-  function uiCtx() {
+  function uiCtx(mode: 'tui' | 'rpc' = 'tui') {
     const widgets: WidgetContent[] = []
     const ctx = {
       cwd: tmpdir(),
       signal: undefined,
       hasUI: true,
+      mode,
       isProjectTrusted: () => false,
       model: { provider: 'provider-a', id: 'model-x' },
       scopedModels: [],
@@ -1680,6 +1681,51 @@ describe('extension registration', () => {
     assert.notEqual(widgets.at(-1), undefined)
 
     await handlers.get('agent_settled')?.({ aborted: true } as never, ctx)
+    assert.equal(widgets.at(-1), undefined)
+    assert.equal(getGoal(), null)
+  })
+
+  it('falls back to serializable boxed string lines in RPC mode', async () => {
+    const { commandHandlers, handlers } = setup(['read', 'bash'])
+    const { ctx, widgets } = uiCtx('rpc')
+
+    await commandHandlers.get('goal')?.('implement feature X', ctx)
+    const atSet = widgets.at(-1)
+    assert.ok(Array.isArray(atSet))
+    const setLines = renderedLines(atSet, DEFAULT_WIDGET_WIDTH)
+    assert.equal(setLines?.length, 4)
+    assert.match(setLines?.[0] ?? '', /^┌─ goal ─+┐$/)
+    assert.ok(setLines?.[1]?.includes('implement feature X'))
+    assert.ok(setLines?.[2]?.includes('iter 0'))
+    assert.ok(setLines?.[2]?.includes('tools 0'))
+    assert.ok(setLines?.[2]?.includes('gate: starting'))
+    for (const line of setLines ?? []) {
+      assert.equal(typeof line, 'string')
+      assert.equal(line.length, DEFAULT_WIDGET_WIDTH)
+    }
+
+    await handlers.get('tool_execution_start')?.(
+      { toolCallId: 'call-a', toolName: 'bash' } as never,
+      ctx,
+    )
+    const atToolStart = widgets.at(-1)
+    assert.ok(Array.isArray(atToolStart))
+    const runningLines = renderedLines(atToolStart, DEFAULT_WIDGET_WIDTH)
+    assert.ok(runningLines?.[2]?.includes('tools 1'))
+    assert.ok(runningLines?.some((line) => line.includes('running: bash')))
+    for (const line of runningLines ?? []) assert.equal(line.length, DEFAULT_WIDGET_WIDTH)
+
+    await handlers.get('tool_execution_end')?.(
+      { toolCallId: 'call-a', toolName: 'bash' } as never,
+      ctx,
+    )
+    const atToolEnd = widgets.at(-1)
+    assert.ok(Array.isArray(atToolEnd))
+    const settledLines = renderedLines(atToolEnd, DEFAULT_WIDGET_WIDTH)
+    assert.ok(settledLines?.[2]?.includes('tools 1'))
+    assert.ok(!settledLines?.some((line) => line.includes('running:')))
+
+    await commandHandlers.get('goal')?.('stop', ctx)
     assert.equal(widgets.at(-1), undefined)
     assert.equal(getGoal(), null)
   })

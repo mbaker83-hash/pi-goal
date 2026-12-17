@@ -26,6 +26,7 @@ import {
   shellLabel,
 } from './gate.ts'
 import {
+  DEFAULT_WIDGET_WIDTH,
   type GateWidgetStatus,
   goalInstructions,
   truncateLine,
@@ -162,10 +163,16 @@ function updateWidget(ctx: ExtensionContext, gateStatus?: GateWidgetStatus): voi
     toolCalls: goal.toolCalls,
     runningTools: runningToolNames(),
   }
-  ctx.ui.setWidget(WIDGET_KEY, () => ({
-    render: (width) => widgetLines(snapshot, width),
-    invalidate: () => {},
-  }))
+  if (ctx.mode === 'tui') {
+    ctx.ui.setWidget(WIDGET_KEY, () => ({
+      render: (width) => widgetLines(snapshot, width),
+      invalidate: () => {},
+    }))
+    return
+  }
+  // Non-TUI UI modes (RPC etc.) only serialize string[] widgets; component
+  // factories are ignored there, so render at the default width instead.
+  ctx.ui.setWidget(WIDGET_KEY, widgetLines(snapshot, DEFAULT_WIDGET_WIDTH))
 }
 
 function recordRefusal(pi: ExtensionAPI, stage: string, reason: string | undefined): void {

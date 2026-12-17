@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.3.1] - 2026-12-17
+
+### Fixed
+
+- **Test gate now runs under Pi's bash shell by default** (Git Bash on Windows, bash on Unix) instead of
+  Node's platform-default `cmd.exe`: `testCommands` honour Pi's argv, `PI_BASH_COMMAND` env and stdin
+  transports, in the session cwd, with a 15-minute timeout per command. Shell paths are normalized
+  like Pi's `shellPath` setting; a `cmd.exe` override is rejected into a warned platform fallback.
+- **Gate refusals now name the shell and cwd used**, add a shell-dialect mismatch hint for
+  cmd.exe/WSL errors, surface platform-fallback warnings, and fail explicitly when output exceeds the
+  ~32 MiB cap.
+
+### Added
+
+- **`testShell` configuration** in `<config dir>/goal.json` (trusted projects) overrides the test
+  gate's shell; the session `shellPath` setting is used when `testShell` is unset, then Pi's default
+  bash resolution. `/goal configure` preserves `testShell` on rewrite.
+- README and loop reminder document the shell contract (bash default, session cwd, 15-minute
+  timeout, script-file guidance such as `bash script.sh` / `powershell -File script.ps1`).
+
 ## [0.3.0] - 2026-12-10
 
 ### Added

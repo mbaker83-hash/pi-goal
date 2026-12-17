@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.4.0] - 2026-12-17
+
+### Added
+
+- **Boxed live-progress status widget** — a self-drawn bounded border box (responsive up to 80
+  columns and safe on narrow terminals) showing the goal, `elapsed M:SS · tools N · gate: <state>`,
+  an optional deduplicated `running: <tools>` line while tools execute, and the last refusal when
+  the gate has refused. It refreshes on tool start/end, turn start, loop iteration and gate refusals,
+  and is removed on completion, abort and `/goal stop`. TUI renders it as a responsive component;
+  RPC/other UI modes keep serializable boxed line arrays. Lines are sanitized and fitted by display
+  width so embedded newlines, control/ANSI sequences and wide glyphs never break the box or exceed
+  the viewport.
+- **`goal_complete` now steers a final summary** — on success the tool no longer terminates the
+  agent loop immediately; its result instructs the model to give the user a concise summary of what
+  was accomplished, how it was verified, and any caveats.
+
+### Changed
+
+- **Iteration count removed from user-facing displays** — the widget now shows the elapsed timer
+  explicitly (`elapsed M:SS`) and tool-call count; `/goal status` shows `M:SS elapsed · N tools`,
+  and completion/clear/abort notices no longer include an iteration count. Internal iteration
+  bookkeeping and reminder numbering are unchanged.
+
+### Fixed
+
+- The boxed widget stays closed when refusal reasons contain newlines, ANSI/control characters, or
+  CJK/emoji text, and every emitted line fits within the terminal width.
+
 ## [0.3.1] - 2026-12-17
 
 ### Fixed

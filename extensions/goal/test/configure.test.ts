@@ -83,6 +83,47 @@ describe('readGoalConfig reviewModel', () => {
   })
 })
 
+describe('readGoalConfig testShell', () => {
+  const ctx = (cwd: string, trusted: boolean) => ({ cwd, isProjectTrusted: () => trusted }) as never
+
+  it('round-trips testShell through writeGoalConfig and trims it on read', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'goal-config-'))
+    const config = {
+      reviewAgents: ['my-verifier'],
+      reviewModel: 'provider-x/model-y',
+      testShell: '/opt/bash',
+    }
+    writeGoalConfig(dir, config)
+    assert.match(readFileSync(configPath(dir), 'utf8'), /testShell/)
+    assert.deepEqual(readGoalConfig(ctx(dir, true)), config)
+
+    writeFileSync(
+      join(dir, CONFIG_DIR_NAME, 'goal.json'),
+      JSON.stringify({ testShell: '  /custom/bash  ' }),
+    )
+    assert.deepEqual(readGoalConfig(ctx(dir, true)), {
+      reviewAgents: [],
+      testShell: '/custom/bash',
+    })
+  })
+
+  it('ignores empty, blank and non-string testShell values without rejecting the file', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'goal-config-'))
+    mkdirSync(join(dir, CONFIG_DIR_NAME))
+    const write = (value: unknown) =>
+      writeFileSync(
+        join(dir, CONFIG_DIR_NAME, 'goal.json'),
+        JSON.stringify({ reviewAgents: ['verifier'], testShell: value }),
+      )
+    write('')
+    assert.deepEqual(readGoalConfig(ctx(dir, true)), { reviewAgents: ['verifier'] })
+    write('   ')
+    assert.deepEqual(readGoalConfig(ctx(dir, true)), { reviewAgents: ['verifier'] })
+    write(42)
+    assert.deepEqual(readGoalConfig(ctx(dir, true)), { reviewAgents: ['verifier'] })
+  })
+})
+
 describe('discoverAgentNames', () => {
   it('collects *.md basenames from every directory, unique and sorted', () => {
     const a = mkdtempSync(join(tmpdir(), 'goal-agents-a-'))
@@ -347,9 +388,29 @@ describe('runConfigureMenu', () => {
     assert.equal(existsSync(configPath(dir)), false)
   })
 
+  it('preserves a configured testShell when the menu rewrites the config', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'goal-menu-'))
+    writeGoalConfig(dir, { reviewAgents: ['verifier'], testShell: '/opt/bash' })
+    const { ctx } = makeCtx(dir, {
+      available: [{ provider: 'provider-a', id: 'model-y' }],
+      selectAnswers: [MENU_MODEL, 'model: provider-a/model-y', MENU_EXIT],
+      confirmAnswers: [true],
+    })
+    await runConfigureMenu(ctx)
+    assert.deepEqual(readGoalConfig({ cwd: dir, isProjectTrusted: () => true } as never), {
+      reviewAgents: ['verifier'],
+      reviewModel: 'provider-a/model-y',
+      testShell: '/opt/bash',
+    })
+  })
+
   it('no-UI sessions get manual instructions instead of a menu', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'goal-menu-'))
-    writeGoalConfig(dir, { reviewAgents: ['verifier'], reviewModel: 'provider-a/model-y' })
+    writeGoalConfig(dir, {
+      reviewAgents: ['verifier'],
+      reviewModel: 'provider-a/model-y',
+      testShell: '/opt/bash',
+    })
     const { ctx } = makeCtx(dir, { hasUI: false })
     const printed: string[] = []
     const originalInfo = console.info
@@ -366,12 +427,16 @@ describe('runConfigureMenu', () => {
     assert.match(text, /goal\.json/)
     assert.match(text, /reviewAgents/)
     assert.match(text, /reviewModel/)
+    assert.match(text, /testShell/)
+    assert.match(text, /bash-compatible shell path/i)
+    assert.match(text, /\/opt\/bash/)
     assert.match(text, /my-verifier/)
     assert.match(text, /any-one rule/)
     // Nothing was written or removed.
     assert.deepEqual(readGoalConfig({ cwd: dir, isProjectTrusted: () => true } as never), {
       reviewAgents: ['verifier'],
       reviewModel: 'provider-a/model-y',
+      testShell: '/opt/bash',
     })
   })
 })

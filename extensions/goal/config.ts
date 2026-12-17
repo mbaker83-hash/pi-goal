@@ -20,6 +20,12 @@ export interface GoalConfig {
    * alternate model is auto-picked. Ignored in self mode.
    */
   reviewModel?: string
+  /**
+   * Optional bash-compatible shell path the test gate runs testCommands with
+   * (a cmd.exe path is rejected). Unset = the session's `shellPath` setting,
+   * else Pi's default bash resolution.
+   */
+  testShell?: string
 }
 
 export const EMPTY_CONFIG: GoalConfig = { reviewAgents: [] }
@@ -42,8 +48,12 @@ export function readGoalConfig(ctx: ExtensionContext): GoalConfig {
     const raw = readFileSync(configPath(ctx.cwd), 'utf8')
     const parsed: unknown = JSON.parse(raw)
     if (!parsed || typeof parsed !== 'object') return freshEmptyConfig()
-    const record = parsed as { reviewAgents?: unknown; reviewModel?: unknown }
-    if (!Array.isArray(record.reviewAgents) && typeof record.reviewModel !== 'string') {
+    const record = parsed as { reviewAgents?: unknown; reviewModel?: unknown; testShell?: unknown }
+    if (
+      !Array.isArray(record.reviewAgents) &&
+      typeof record.reviewModel !== 'string' &&
+      typeof record.testShell !== 'string'
+    ) {
       return freshEmptyConfig()
     }
     const config: GoalConfig = {
@@ -55,6 +65,9 @@ export function readGoalConfig(ctx: ExtensionContext): GoalConfig {
     }
     if (typeof record.reviewModel === 'string' && record.reviewModel.trim() !== '') {
       config.reviewModel = record.reviewModel.trim()
+    }
+    if (typeof record.testShell === 'string' && record.testShell.trim() !== '') {
+      config.testShell = record.testShell.trim()
     }
     return config
   } catch {

@@ -21,7 +21,9 @@ import {
   evaluateReviewVerdicts,
   filterAlternateModels,
   type ReviewVerdictInput,
+  resolveTestShell,
   runTestCommands,
+  shellLabel,
 } from './gate.ts'
 import { type GateWidgetStatus, goalInstructions, truncateLine, widgetLines } from './reminder.ts'
 import {
@@ -347,8 +349,18 @@ export default function (pi: ExtensionAPI) {
       selfReview = text
     }
 
-    const runner = createShellRunner({ cwd: ctx.cwd, signal: ctx.signal })
-    const testsCheck = await runTestCommands(input.testCommands ?? [], runner)
+    const settingsShell = pi.getSettings?.()?.shellPath?.trim()
+    const shellPath = config.testShell ?? (settingsShell || undefined)
+    const resolvedShell = resolveTestShell(shellPath)
+    if (resolvedShell.fallbackWarning) {
+      notifyUser(ctx, resolvedShell.fallbackWarning, 'warning')
+    }
+    const runner = createShellRunner({ cwd: ctx.cwd, signal: ctx.signal, resolvedShell })
+    const testsCheck = await runTestCommands(input.testCommands ?? [], runner, {
+      shell: shellLabel(resolvedShell.shell),
+      cwd: ctx.cwd,
+      fallbackWarning: resolvedShell.fallbackWarning,
+    })
     if (!testsCheck.ok) {
       recordRefusal(pi, 'tests', testsCheck.reason)
       updateWidget(ctx, 'test gate refused')

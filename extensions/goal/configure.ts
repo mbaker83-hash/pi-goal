@@ -166,12 +166,14 @@ function printManualInstructions(ctx: ExtensionContext): void {
       'JSON shape:',
       '{',
       '  "reviewAgents": ["my-verifier", "my-reviewer"],',
-      '  "reviewModel": "provider-x/model-y"',
+      '  "reviewModel": "provider-x/model-y",',
+      '  "testShell": "/path/to/bash"',
       '}',
       '',
       `Current config: ${JSON.stringify(config)}`,
       'reviewAgents — reviewer agent names the gate requires; empty or absent = the any-one rule (any single ok verdict).',
       'reviewModel — provider/id the review lanes must run on; absent = the first reachable alternate model is auto-picked. It must differ from the driving model. Ignored when the session has no subagent tool.',
+      "testShell — optional bash-compatible shell path for the test gate (cmd.exe is rejected); absent = bash (Pi's shell) or the session shellPath setting. Set it to override which shell re-runs testCommands.",
     ].join('\n'),
   )
 }

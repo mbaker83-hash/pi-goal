@@ -113,6 +113,9 @@ export function goalInstructions(
       '2. Call goal_complete with: summary, testCommands (shell commands that actually run the tests for this work — the extension re-runs them itself and refuses no-ops), covered, and selfReview (what was reviewed, how, and why you believe the goal holds).',
     )
   }
+  lines.push(
+    "Shell contract: the test gate re-runs testCommands under bash (Pi's shell) by default in the session working directory, with a 15-minute timeout per command. Write commands in bash syntax; put complex checks in a script file and run it explicitly (e.g. `bash script.sh` or `powershell -File script.ps1`). Set `testShell` in goal.json (a bash-compatible shell path) to override the gate shell.",
+  )
   if (findings.length > 0) {
     lines.push('Findings to address before the gate can pass:')
     for (const finding of findings) {

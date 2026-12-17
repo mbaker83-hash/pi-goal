@@ -30,7 +30,8 @@ round returned findings — the findings to address.
 
 While a goal is active, a bordered status widget above the editor shows live progress. The extension
 draws the box itself (Pi does not add a border around widget lines) and sizes it to the terminal —
-width is clamped to 20..80 columns (default 80), and every line is exactly the box width:
+bounded up to 80 columns and shrinking to fit narrow terminals (default 80). Every line is exactly
+the box width; below 4 columns it falls back to plain fitted content lines with no border:
 
 ```text
 ┌─ goal ───────────────────────────────────────────────────────────────────────┐
@@ -52,10 +53,11 @@ width is clamped to 20..80 columns (default 80), and every line is exactly the b
 - **Line 4 (optional)** — only when the gate has refused at least once:
   `refused N× — <last reason excerpt>`.
 
-Content lines are truncated with `…` and padded to the inner width; at most four content lines plus
-the two borders are rendered. The widget updates when the goal is set, when a tool call starts or
-ends, at the start of each turn and loop iteration, and on every gate refusal; the clock starts when
-the goal is set. It is removed on completion, abort and `/goal stop`.
+Content lines are sanitized (ANSI sequences stripped, control characters and embedded newlines
+replaced with spaces), then truncated with `…` and padded by display width; at most four content
+lines plus the two borders are rendered. The widget updates when the goal is set, when a tool call
+starts or ends, at the start of each turn and loop iteration, and on every gate refusal; the clock
+starts when the goal is set. It is removed on completion, abort and `/goal stop`.
 
 ## Configuration
 

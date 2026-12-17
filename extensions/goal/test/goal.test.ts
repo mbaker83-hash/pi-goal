@@ -5,6 +5,7 @@ import { join, relative } from 'node:path'
 import { describe, it } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { CONFIG_DIR_NAME, type ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import { visibleWidth } from '@earendil-works/pi-tui'
 import { readGoalConfig } from '../config.ts'
 import {
   checkDifferentModel,
@@ -25,7 +26,6 @@ import {
   goalInstructions,
   truncateLine,
   WIDGET_MAX_WIDTH,
-  WIDGET_MIN_WIDTH,
   widgetLines,
   widgetWidth,
 } from '../reminder.ts'
@@ -925,14 +925,17 @@ describe('widgetLines', () => {
     assert.equal(lines.at(-1)?.length, 80)
   })
 
-  it('defaults to DEFAULT_WIDGET_WIDTH and clamps to 20..80 columns', () => {
+  it('defaults to DEFAULT_WIDGET_WIDTH and clamps to 1..80 columns', () => {
     assert.equal(DEFAULT_WIDGET_WIDTH, 80)
     assert.equal(widgetLines(base)[0]?.length, DEFAULT_WIDGET_WIDTH)
-    assert.equal(widgetLines(base, WIDGET_MIN_WIDTH - 10)[0]?.length, WIDGET_MIN_WIDTH)
-    assert.equal(widgetLines(base, 0)[0]?.length, WIDGET_MIN_WIDTH)
+    assert.equal(widgetWidth(Number.NaN), DEFAULT_WIDGET_WIDTH)
+    assert.equal(widgetWidth(Number.POSITIVE_INFINITY), DEFAULT_WIDGET_WIDTH)
+    assert.equal(widgetWidth(0), 1)
+    assert.equal(widgetWidth(1), 1)
+    assert.equal(widgetWidth(-5), 1)
+    assert.equal(widgetWidth(82.9), WIDGET_MAX_WIDTH)
     assert.equal(widgetLines(base, WIDGET_MAX_WIDTH + 40)[0]?.length, WIDGET_MAX_WIDTH)
     assert.equal(widgetLines(base, 40)[0]?.length, 40)
-    assert.equal(widgetWidth(Number.NaN), DEFAULT_WIDGET_WIDTH)
   })
 
   it('truncates and pads content lines to the inner width', () => {
@@ -1023,6 +1026,104 @@ describe('widgetLines', () => {
   it('elapsed reaches H:MM after an hour', () => {
     const lines = widgetLines({ ...base, now: base.startedAt + 61 * 60_000 })
     assert.equal(inner(lines[2]), 'iter 4 · 1:01 · tools 0 · gate: working — awaiting verification')
+  })
+
+  it('sanitizes embedded newlines in refusal reasons so the box stays closed', () => {
+    const lines = widgetLines(
+      {
+        ...base,
+        refusalCount: 1,
+        lastRefusal: 'Gate refused: adversarial review did not pass.\nreviewer: missing edge case',
+      },
+      80,
+    )
+    assert.equal(lines.length, 5)
+    assert.match(lines[0] ?? '', /^┌─ goal ─+┐$/)
+    assert.match(lines.at(-1) ?? '', /^└─+┘$/)
+    for (const line of lines) {
+      assert.ok(!line.includes('\n'), 'no raw newline escapes the box')
+      assert.ok(!line.includes('\r'), 'no raw carriage return escapes the box')
+      assert.ok(visibleWidth(line) <= 80, 'line fits within width 80')
+    }
+    for (const line of lines.slice(1, -1)) {
+      assert.ok(line.startsWith('│ '))
+      assert.ok(line.endsWith(' │'))
+      assert.equal(visibleWidth(line), 80)
+    }
+    const refusal = inner(lines[3])
+    assert.ok(
+      refusal.startsWith('refused 1× — Gate refused: adversarial review did not pass. reviewer:'),
+    )
+    assert.ok(refusal.endsWith('…'))
+  })
+
+  it('strips ANSI sequences and turns tabs/control characters into spaces', () => {
+    const lines = widgetLines({ ...base, goal: '\x1b[31mred\x1b[0m\tgoal\x07' }, 40)
+    for (const line of lines) assert.equal(visibleWidth(line), 40)
+    assert.equal(inner(lines[1]), 'red goal')
+    assert.ok(!lines.some((line) => line.includes('\x1b')))
+  })
+
+  it('fits wide glyphs, CJK and emoji by display width, not UTF-16 length', () => {
+    const goal = '修复 bug 🎉 launch'
+    const lines = widgetLines({ ...base, goal }, 80)
+    assert.equal(lines.length, 4)
+    assert.match(lines[0] ?? '', /^┌─ goal ─+┐$/)
+    for (const line of lines) assert.equal(visibleWidth(line), 80)
+    assert.equal(inner(lines[1]), goal)
+
+    const long = widgetLines({ ...base, goal: '修复 bug 🎉 launch '.repeat(10) }, 40)
+    for (const line of long) assert.equal(visibleWidth(line), 40)
+    assert.match(inner(long[1]) ?? '', /…$/)
+  })
+
+  it('never returns a line wider than a narrow requested width', () => {
+    for (const width of [20, 10, 9, 8, 4, 2, 1]) {
+      const lines = widgetLines(base, width)
+      for (const line of lines) {
+        assert.ok(
+          visibleWidth(line) <= width,
+          `width ${width}: line width ${visibleWidth(line)} exceeds viewport`,
+        )
+      }
+    }
+
+    const ten = widgetLines(base, 10)
+    assert.match(ten[0] ?? '', /^┌─ goal ─+┐$/)
+    assert.equal(visibleWidth(ten[0] ?? ''), 10)
+    for (const line of ten.slice(1, -1)) {
+      assert.ok(line.startsWith('│ '))
+      assert.ok(line.endsWith(' │'))
+      assert.equal(visibleWidth(line), 10)
+    }
+
+    // The `goal` label only fits on the top border from 9 columns up.
+    const nine = widgetLines(base, 9)
+    assert.equal(nine[0], '┌─ goal ┐')
+    assert.equal(visibleWidth(nine[0] ?? ''), 9)
+    const eight = widgetLines(base, 8)
+    assert.equal(eight[0], '┌──────┐')
+    assert.ok(!eight[0]?.includes('goal'))
+
+    const four = widgetLines(base, 4)
+    assert.equal(four.length, 4)
+    assert.equal(four[0], '┌──┐')
+    assert.equal(four[1], '│  │')
+    assert.equal(four.at(-1), '└──┘')
+    for (const line of four) assert.equal(visibleWidth(line), 4)
+
+    // Below 4 columns there is no room for a box: plain fitted content lines only.
+    for (const width of [2, 1]) {
+      const plain = widgetLines(base, width)
+      assert.equal(plain.length, 2)
+      assert.ok(plain.every((line) => !line.includes('│')))
+      assert.ok(plain.every((line) => visibleWidth(line) === width))
+    }
+
+    // Width 0 clamps to 1 and stays safe.
+    const zero = widgetLines(base, 0)
+    assert.equal(zero.length, 2)
+    assert.ok(zero.every((line) => visibleWidth(line) <= 1))
   })
 })
 

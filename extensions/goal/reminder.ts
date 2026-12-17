@@ -3,6 +3,12 @@
  * the multi-line status widget shown above the editor.
  */
 
+import {
+  replaceControlCharacters,
+  stripTerminalSequences,
+  truncateToWidth,
+} from '@earendil-works/pi-tui'
+
 export function truncateLine(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text
 }
@@ -18,8 +24,6 @@ export type GateWidgetStatus =
 
 /** Default outer width of the status widget's box, in columns. */
 export const DEFAULT_WIDGET_WIDTH = 80
-/** Narrowest box width the widget will render. */
-export const WIDGET_MIN_WIDTH = 20
 /** Widest box width the widget will render. */
 export const WIDGET_MAX_WIDTH = 80
 
@@ -49,45 +53,60 @@ export function formatElapsed(ms: number): string {
   return `${minutes}:${String(seconds).padStart(2, '0')}`
 }
 
-/** Clamps a requested widget width to the supported column range. */
+/** Clamps a requested widget width to 1..80 columns; omitted/non-finite defaults to 80. */
 export function widgetWidth(width?: number): number {
   if (width === undefined || !Number.isFinite(width)) return DEFAULT_WIDGET_WIDTH
-  return Math.max(WIDGET_MIN_WIDTH, Math.min(WIDGET_MAX_WIDTH, Math.floor(width)))
-}
-
-/** Fits one content line to exactly `width` columns, truncating with `…` and padding. */
-function fitLine(text: string, width: number): string {
-  return truncateLine(text, width).padEnd(width, ' ')
+  return Math.max(1, Math.min(WIDGET_MAX_WIDTH, Math.floor(width)))
 }
 
 /**
- * The status widget's lines as a self-drawn box: a `goal`-labelled top border,
- * the goal text, the iteration/elapsed/tool-count/gate-state line, an optional
- * `running:` line while tools execute, an optional refusal line with the last
- * reason, and a bottom border. Every line is exactly the clamped box width
- * (20..80 columns, default 80).
+ * Fits one content line to exactly `width` visible columns: strips ANSI/OSC
+ * sequences, replaces control characters and embedded newlines with spaces,
+ * then truncates with `…` and pads by display width (wide glyphs count double).
+ */
+function fitLine(text: string, width: number): string {
+  if (width <= 0) return ''
+  const sanitized = replaceControlCharacters(stripTerminalSequences(text))
+  // truncateToWidth appends ANSI reset codes when it truncates; strip them so
+  // the box stays plain text (still exactly `width` visible columns).
+  return stripTerminalSequences(truncateToWidth(sanitized, width, '…', true))
+}
+
+/** Border width at which the `goal` label fits on the top border: `┌─ goal ┐`. */
+const LABELLED_BORDER_MIN_WIDTH = '┌─ goal '.length + 1
+
+/**
+ * The status widget's lines: a `goal`-labelled top border, the goal text, the
+ * iteration/elapsed/tool-count/gate-state line, an optional `running:` line
+ * while tools execute, an optional refusal line with the last reason, and a
+ * bottom border. Every line is exactly the clamped box width (1..80 columns,
+ * default 80); below 4 columns the widget returns plain fitted content lines
+ * with no border so it never exceeds the caller's viewport.
  */
 export function widgetLines(state: WidgetState, width?: number): string[] {
   const boxWidth = widgetWidth(width)
-  const innerWidth = boxWidth - 4
   const content = [
-    fitLine(state.goal, innerWidth),
-    fitLine(
-      `iter ${state.iteration} · ${formatElapsed((state.now ?? Date.now()) - state.startedAt)} · tools ${state.toolCalls ?? 0} · gate: ${state.gateStatus}`,
-      innerWidth,
-    ),
+    state.goal,
+    `iter ${state.iteration} · ${formatElapsed((state.now ?? Date.now()) - state.startedAt)} · tools ${state.toolCalls ?? 0} · gate: ${state.gateStatus}`,
   ]
   const running = [...new Set((state.runningTools ?? []).filter((name) => name.length > 0))]
   if (running.length > 0) {
-    content.push(fitLine(`running: ${running.join(', ')}`, innerWidth))
+    content.push(`running: ${running.join(', ')}`)
   }
   if (state.refusalCount > 0 && state.lastRefusal) {
-    content.push(fitLine(`refused ${state.refusalCount}× — ${state.lastRefusal}`, innerWidth))
+    content.push(`refused ${state.refusalCount}× — ${state.lastRefusal}`)
   }
-  const topPrefix = '┌─ goal '
-  const top = `${topPrefix}${'─'.repeat(boxWidth - topPrefix.length - 1)}┐`
+  if (boxWidth < 4) {
+    return content.map((line) => fitLine(line, boxWidth))
+  }
+  const innerWidth = boxWidth - 4
+  const fitted = content.map((line) => fitLine(line, innerWidth))
+  const top =
+    boxWidth >= LABELLED_BORDER_MIN_WIDTH
+      ? `┌─ goal ${'─'.repeat(boxWidth - LABELLED_BORDER_MIN_WIDTH)}┐`
+      : `┌${'─'.repeat(boxWidth - 2)}┐`
   const bottom = `└${'─'.repeat(boxWidth - 2)}┘`
-  return [top, ...content.map((line) => `│ ${line} │`), bottom]
+  return [top, ...fitted.map((line) => `│ ${line} │`), bottom]
 }
 
 export interface ReminderOptions {

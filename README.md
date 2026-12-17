@@ -16,8 +16,9 @@ accepted.
 - The only exits: the gate passes, **Esc** (abort), or `/goal stop`. No iteration or token caps.
 - A boxed status widget above the editor shows the goal, elapsed time, live tool-call count
   (plus the running tools), gate state and the last refusal while the loop runs.
-- When `goal_complete` passes the gate, the loop ends and the model gets one final turn to give
-  the user a concise summary: what was accomplished, how it was verified, and any caveats.
+- When `goal_complete` passes the gate, the loop ends and the success result steers the model to
+  give the user a concise summary: what was accomplished, how it was verified, and any caveats
+  (normal agent turns resume without the goal reminder).
 - The session file records one entry per iteration, every gate refusal, and the completion.
 
 See [`extensions/goal/README.md`](extensions/goal/README.md) for the full command, gate and

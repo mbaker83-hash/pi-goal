@@ -114,9 +114,10 @@ how to edit it by hand.
 `goal_complete` is the only way the loop ends short of abort or `/goal stop`. The tool is registered
 `defaultActive: false` with no prompt snippet — the model sees it only while a goal is set, and it
 never appears in the system prompt's tool list. On acceptance, the tool does not terminate the
-agent loop: the model gets one more turn, steered by the success result to give the user a concise
-final summary — what was accomplished, how it was verified, and any caveats. The goal loop itself
-has ended at that point: the tool is deactivated and a repeat call returns an error. The gate
+agent loop: the success result steers the model to give the user a concise final summary — what
+was accomplished, how it was verified, and any caveats (normal agent turns resume without the goal
+reminder). The goal loop itself has ended at that point: the tool is deactivated and a repeat call
+returns an error. The gate
 refuses the call (`{ block: true }` from a `tool_call` handler) unless **both** of these hold:
 
 ### 1. Working tests, proven by the extension

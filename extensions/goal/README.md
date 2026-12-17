@@ -13,7 +13,7 @@ only exits are the gate passing, Esc (abort), or `/goal stop`.
 | --------------------------------- | --------------------------------------------------------------------- |
 | `/goal <text>`                    | Goal mode on. The status widget appears and the agent starts working. |
 | `/goal` (no args) or `/goal stop` | Clear the goal.                                                       |
-| `/goal status`                    | Show the current goal and iteration count.                            |
+| `/goal status`                    | Show the current goal, elapsed time and tool count.                   |
 | `/goal configure`                 | Interactive configuration menu (reviewers, review model, reset).      |
 
 A goal whose first word is `stop`, `clear`, `off`, `abort` or `configure` is treated as a command,
@@ -36,7 +36,7 @@ the box width; below 4 columns it falls back to plain fitted content lines with 
 ```text
 ┌─ goal ───────────────────────────────────────────────────────────────────────┐
 │ implement feature X per issue #123                                           │
-│ iter 4 · 8:12 · tools 12 · gate: working — awaiting verification             │
+│ elapsed 8:12 · tools 12 · gate: working — awaiting verification              │
 │ running: bash, read                                                          │
 │ refused 2× — tests failed: 3 assertions                                      │
 └──────────────────────────────────────────────────────────────────────────────┘
@@ -44,7 +44,7 @@ the box width; below 4 columns it falls back to plain fitted content lines with 
 
 - **Top border** — labelled `goal`.
 - **Line 1** — the goal text.
-- **Line 2** — `iter N · <elapsed> · tools N · gate: <state>`, with elapsed rendered as `M:SS` below
+- **Line 2** — `elapsed M:SS · tools N · gate: <state>`, with elapsed rendered as `M:SS` below
   an hour and `H:MM` above it, `tools N` the live count of work tool calls started while the goal is
   active (`goal_complete` itself is not counted), and state one of `starting`,
   `working — awaiting verification`, `test gate refused`, `review gate refused`,
@@ -113,8 +113,11 @@ how to edit it by hand.
 
 `goal_complete` is the only way the loop ends short of abort or `/goal stop`. The tool is registered
 `defaultActive: false` with no prompt snippet — the model sees it only while a goal is set, and it
-never appears in the system prompt's tool list. The gate refuses the call (`{ block: true }` from a
-`tool_call` handler) unless **both** of these hold:
+never appears in the system prompt's tool list. On acceptance, the tool does not terminate the
+agent loop: the model gets one more turn, steered by the success result to give the user a concise
+final summary — what was accomplished, how it was verified, and any caveats. The goal loop itself
+has ended at that point: the tool is deactivated and a repeat call returns an error. The gate
+refuses the call (`{ block: true }` from a `tool_call` handler) unless **both** of these hold:
 
 ### 1. Working tests, proven by the extension
 
@@ -236,6 +239,7 @@ configured-`reviewModel` enforcement, self-review mode, project-config reading (
 `reviewModel` and `testShell`, write/reset and menu preservation), configure-menu behaviour (agent
 discovery, model choices, driving-model refusal, untrusted refusal, no-UI instructions), the status
 widget (box layout and width clamping, elapsed format, tool-call count, running tools, refusal
-line), command parsing, reminder content (including the shell contract), the provider-neutrality
-guard, and registration shape. The real shell-runner path (including its timeout, abort, output cap
-and fallback shell) is exercised with actual spawns.
+line), `/goal status` and notice formatting, `goal_complete` execute behavior (no early termination,
+final-summary instruction), command parsing, reminder content (including the shell contract), the
+provider-neutrality guard, and registration shape. The real shell-runner path (including its
+timeout, abort, output cap and fallback shell) is exercised with actual spawns.

@@ -900,7 +900,6 @@ describe('formatElapsed', () => {
 describe('widgetLines', () => {
   const base = {
     goal: 'implement feature X per issue #123',
-    iteration: 4,
     startedAt: 1_000_000,
     gateStatus: 'working — awaiting verification' as GateWidgetStatus,
     refusalCount: 0,
@@ -943,21 +942,21 @@ describe('widgetLines', () => {
     assert.equal(lines.length, 4)
     for (const line of lines) assert.equal(line.length, 40)
     assert.equal(inner(lines[1]), `${'g'.repeat(35)}…`)
-    assert.equal(inner(lines[2]), 'iter 4 · 8:12 · tools 0 · gate: wor…')
+    assert.equal(inner(lines[2]), 'elapsed 8:12 · tools 0 · gate: work…')
 
     // Short content is padded so every line keeps the full box width.
     const wide = widgetLines(base)
     assert.equal(wide[1], `│ ${base.goal.padEnd(76, ' ')} │`)
   })
 
-  it('line 1 is the goal text and line 2 is iter · elapsed · tools · gate state', () => {
+  it('line 1 is the goal text and line 2 is elapsed · tools · gate state', () => {
     const lines = widgetLines(base)
     assert.equal(inner(lines[1]), base.goal)
-    assert.equal(inner(lines[2]), 'iter 4 · 8:12 · tools 0 · gate: working — awaiting verification')
+    assert.equal(inner(lines[2]), 'elapsed 8:12 · tools 0 · gate: working — awaiting verification')
     const withTools = widgetLines({ ...base, toolCalls: 12 })
     assert.equal(
       inner(withTools[2]),
-      'iter 4 · 8:12 · tools 12 · gate: working — awaiting verification',
+      'elapsed 8:12 · tools 12 · gate: working — awaiting verification',
     )
   })
 
@@ -998,7 +997,7 @@ describe('widgetLines', () => {
     })
     assert.equal(full.length, 6)
     assert.equal(inner(full[1]), base.goal)
-    assert.ok(inner(full[2])?.startsWith('iter 4 · 8:12 · tools 0 · gate:'))
+    assert.ok(inner(full[2])?.startsWith('elapsed 8:12 · tools 0 · gate:'))
     assert.equal(inner(full[3]), 'running: bash')
     const refusal = inner(full[4])
     assert.ok(refusal.startsWith('refused 2× — '))
@@ -1025,7 +1024,7 @@ describe('widgetLines', () => {
 
   it('elapsed reaches H:MM after an hour', () => {
     const lines = widgetLines({ ...base, now: base.startedAt + 61 * 60_000 })
-    assert.equal(inner(lines[2]), 'iter 4 · 1:01 · tools 0 · gate: working — awaiting verification')
+    assert.equal(inner(lines[2]), 'elapsed 1:01 · tools 0 · gate: working — awaiting verification')
   })
 
   it('sanitizes embedded newlines in refusal reasons so the box stays closed', () => {
@@ -1179,9 +1178,25 @@ describe('extension registration', () => {
   ) {
     clearGoal()
     takeCompletion()
+    type RegisteredTool = {
+      name: string
+      defaultActive?: boolean
+      execute: (
+        toolCallId: string,
+        params: Record<string, unknown>,
+        signal: AbortSignal | undefined,
+        onUpdate: unknown,
+        ctx: never,
+      ) => Promise<{
+        content: Array<{ type: string; text: string }>
+        details?: unknown
+        isError?: boolean
+        terminate?: boolean
+      }>
+    }
     const commands: Array<{ name: string; description?: string }> = []
     const commandHandlers = new Map<string, (args: string, ctx: never) => Promise<unknown>>()
-    const tools: Array<{ name: string; defaultActive?: boolean }> = []
+    const tools: RegisteredTool[] = []
     const handlers = new Map<string, (event: never, ctx: never) => Promise<unknown>>()
     const activeTools: string[] = []
     const fakePi = {
@@ -1196,8 +1211,8 @@ describe('extension registration', () => {
         commands.push({ name, description: options.description })
         commandHandlers.set(name, options.handler)
       },
-      registerTool: (definition: { name: string; defaultActive?: boolean }) => {
-        tools.push({ name: definition.name, defaultActive: definition.defaultActive })
+      registerTool: (definition: RegisteredTool) => {
+        tools.push(definition)
       },
       sendUserMessage: async () => {},
       appendEntry: () => {},
@@ -1611,9 +1626,12 @@ describe('extension registration', () => {
     return component.render(width)
   }
 
-  /** A UI context that records every setWidget call and renders the factory on demand. */
+  type Notification = { message: string; level: string }
+
+  /** A UI context that records every setWidget/notify call and renders the factory on demand. */
   function uiCtx(mode: 'tui' | 'rpc' = 'tui') {
     const widgets: WidgetContent[] = []
+    const notifications: Notification[] = []
     const ctx = {
       cwd: tmpdir(),
       signal: undefined,
@@ -1625,10 +1643,10 @@ describe('extension registration', () => {
       modelRegistry: { getAvailable: () => [{ provider: 'provider-a', id: 'model-y' }] },
       ui: {
         setWidget: (_key: string, content: WidgetContent) => widgets.push(content),
-        notify: () => {},
+        notify: (message: string, level: string) => notifications.push({ message, level }),
       },
     } as never
-    return { ctx, widgets }
+    return { ctx, widgets, notifications }
   }
 
   it('wires the widget at goal set, gate refusal and clear', async () => {
@@ -1641,9 +1659,8 @@ describe('extension registration', () => {
     assert.equal(atSet?.length, 4)
     assert.ok(atSet?.[0]?.startsWith('┌─ goal '))
     assert.ok(atSet?.[1]?.includes('implement feature X'))
-    assert.ok(atSet?.[2]?.includes('iter 0'))
-    assert.ok(atSet?.[2]?.includes('tools 0'))
-    assert.ok(atSet?.[2]?.includes('gate: starting'))
+    assert.match(atSet?.[2] ?? '', /elapsed \d+:\d{2} · tools 0 · gate: starting/)
+    assert.ok(!atSet?.[2]?.includes('iter'))
     for (const line of atSet ?? []) assert.equal(line.length, 80)
 
     const toolCall = handlers.get('tool_call')
@@ -1756,8 +1773,8 @@ describe('extension registration', () => {
     )
     assert.equal(widgets.length, before + 1)
     const lines = renderedLines(widgets.at(-1))
-    assert.ok(lines?.[2]?.includes('iter 0'))
-    assert.ok(lines?.[2]?.includes('gate: starting'))
+    assert.match(lines?.[2] ?? '', /elapsed \d+:\d{2} · tools 0 · gate: starting/)
+    assert.ok(!lines?.[2]?.includes('iter'))
     clearGoal()
   })
 
@@ -1770,8 +1787,11 @@ describe('extension registration', () => {
     assert.equal(getGoal()?.iteration, 1)
     assert.equal(getGoal()?.gateStatus, 'working — awaiting verification')
     const lines = renderedLines(widgets.at(-1))
-    assert.ok(lines?.[2]?.includes('iter 1'))
-    assert.ok(lines?.[2]?.includes('gate: working — awaiting verification'))
+    assert.match(
+      lines?.[2] ?? '',
+      /elapsed \d+:\d{2} · tools 0 · gate: working — awaiting verification/,
+    )
+    assert.ok(!lines?.[2]?.includes('iter'))
     clearGoal()
   })
 
@@ -1797,9 +1817,8 @@ describe('extension registration', () => {
     assert.equal(setLines?.length, 4)
     assert.match(setLines?.[0] ?? '', /^┌─ goal ─+┐$/)
     assert.ok(setLines?.[1]?.includes('implement feature X'))
-    assert.ok(setLines?.[2]?.includes('iter 0'))
-    assert.ok(setLines?.[2]?.includes('tools 0'))
-    assert.ok(setLines?.[2]?.includes('gate: starting'))
+    assert.match(setLines?.[2] ?? '', /elapsed \d+:\d{2} · tools 0 · gate: starting/)
+    assert.ok(!setLines?.[2]?.includes('iter'))
     for (const line of setLines ?? []) {
       assert.equal(typeof line, 'string')
       assert.equal(line.length, DEFAULT_WIDGET_WIDTH)
@@ -1829,5 +1848,119 @@ describe('extension registration', () => {
     await commandHandlers.get('goal')?.('stop', ctx)
     assert.equal(widgets.at(-1), undefined)
     assert.equal(getGoal(), null)
+  })
+
+  it('goal_complete execute returns an error result when no completion was accepted', async () => {
+    const { tools } = setup(['read', 'bash'])
+    const tool = tools[0]
+    assert.ok(tool)
+    const result = await tool.execute('call-1', {}, undefined, undefined, rpcCtx())
+    assert.equal(result.isError, true)
+    assert.equal(result.terminate, undefined)
+    assert.equal(result.details, undefined)
+    assert.match(result.content[0]?.text ?? '', /not accepted by the gate/)
+  })
+
+  it('goal_complete execute succeeds without terminate and steers the model to summarize', async () => {
+    const { handlers, tools } = setup(['read', 'bash'])
+    const { ctx } = uiCtx()
+    setGoal('test goal')
+    incrementIteration()
+    await handlers.get('tool_call')?.(
+      {
+        toolName: 'goal_complete',
+        input: {
+          summary: 'implemented feature X',
+          covered: 'feature X',
+          testCommands: [`node -e "console.log('gate ok')"`],
+          selfReview: 'Reviewed the diff and re-ran the suite.',
+        },
+      } as never,
+      ctx,
+    )
+    const tool = tools[0]
+    assert.ok(tool)
+    const result = await tool.execute('call-1', {}, undefined, undefined, ctx)
+    assert.equal(result.isError, undefined)
+    assert.equal(result.terminate, undefined)
+    assert.equal('terminate' in result, false)
+    const details = result.details as { summary: string; iterations: number }
+    assert.equal(details.summary, 'implemented feature X')
+    assert.equal(details.iterations, 1)
+    const text = result.content.map((part) => part.text).join('\n')
+    assert.match(text, /^Goal achieved\. The loop has ended\./)
+    assert.match(text, /Summary: implemented feature X/)
+    assert.match(
+      text,
+      /Gate: test commands re-run by the extension and passed: node -e "console\.log\('gate ok'\)"/,
+    )
+    assert.match(text, /Review: self-review recorded/)
+    assert.ok(
+      text.endsWith(
+        'Give the user a concise final summary now: what was accomplished, how it was verified, and any caveats. The goal loop has ended — do not call goal_complete again.',
+      ),
+    )
+    assert.ok(!text.includes('iteration'))
+  })
+
+  it('/goal status shows elapsed time and tool count instead of iteration count', async () => {
+    const { commandHandlers } = setup(['read', 'bash'])
+    const { ctx, notifications } = uiCtx()
+    await commandHandlers.get('goal')?.('implement feature X', ctx)
+    const goal = getGoal()
+    assert.ok(goal)
+    incrementIteration()
+    for (let i = 0; i < 7; i++) recordToolStart(`call-${i}`, 'bash')
+    goal.startedAt = Date.now() - (8 * 60_000 + 17_000)
+    await commandHandlers.get('goal')?.('status', ctx)
+    assert.equal(
+      notifications.at(-1)?.message,
+      'Goal (8:17 elapsed · 7 tools): implement feature X',
+    )
+    assert.equal(notifications.at(-1)?.level, 'info')
+    clearGoal()
+    await commandHandlers.get('goal')?.('status', ctx)
+    assert.equal(notifications.at(-1)?.message, 'No goal is set.')
+  })
+
+  it('accepted goal_complete notifies without iteration count', async () => {
+    const { handlers } = setup(['read', 'bash'])
+    const { ctx, notifications } = uiCtx()
+    setGoal('test goal')
+    incrementIteration()
+    const result = await handlers.get('tool_call')?.(
+      {
+        toolName: 'goal_complete',
+        input: {
+          summary: 'done',
+          covered: 'everything',
+          testCommands: [`node -e "console.log('gate ok')"`],
+          selfReview: 'Reviewed the diff and re-ran the suite.',
+        },
+      } as never,
+      ctx,
+    )
+    assert.equal(result, undefined)
+    assert.equal(
+      notifications.at(-1)?.message,
+      'Goal achieved. Gate re-ran 1 test command(s); review: self-review (no review subagents available).',
+    )
+    assert.ok(!(notifications.at(-1)?.message ?? '').includes('iteration'))
+  })
+
+  it('/goal stop and Esc abort notify without iteration counts', async () => {
+    const { commandHandlers, handlers } = setup(['read', 'bash'])
+    const { ctx, notifications } = uiCtx()
+    await commandHandlers.get('goal')?.('implement feature X', ctx)
+    incrementIteration()
+    await commandHandlers.get('goal')?.('stop', ctx)
+    assert.equal(notifications.at(-1)?.message, 'Goal cleared.')
+    assert.equal(notifications.at(-1)?.level, 'info')
+
+    await commandHandlers.get('goal')?.('implement feature X', ctx)
+    incrementIteration()
+    await handlers.get('agent_settled')?.({ aborted: true } as never, ctx)
+    assert.equal(notifications.at(-1)?.message, 'Goal aborted.')
+    assert.equal(notifications.at(-1)?.level, 'warning')
   })
 })

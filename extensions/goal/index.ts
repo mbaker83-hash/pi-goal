@@ -27,6 +27,7 @@ import {
 } from './gate.ts'
 import {
   DEFAULT_WIDGET_WIDTH,
+  formatElapsed,
   type GateWidgetStatus,
   goalInstructions,
   truncateLine,
@@ -155,7 +156,6 @@ function updateWidget(ctx: ExtensionContext, gateStatus?: GateWidgetStatus): voi
   if (!ctx.hasUI) return
   const snapshot: WidgetState = {
     goal: goal.goal,
-    iteration: goal.iteration,
     startedAt: goal.startedAt,
     gateStatus: goal.gateStatus,
     refusalCount: goal.refusalCount,
@@ -188,7 +188,7 @@ function completionNotice(completion: AcceptedCompletion): string {
     completion.reviewMode === 'self'
       ? 'review: self-review (no review subagents available)'
       : `review: ${completion.reviewSummary} on ${completion.reviewModel}`
-  return `Goal achieved after ${completion.iterations} iteration(s). Gate re-ran ${completion.testCommands.length} test command(s); ${review}.`
+  return `Goal achieved. Gate re-ran ${completion.testCommands.length} test command(s); ${review}.`
 }
 
 export default function (pi: ExtensionAPI) {
@@ -198,7 +198,7 @@ export default function (pi: ExtensionAPI) {
     getArgumentCompletions: (prefix: string) => {
       const items = [
         { value: 'stop', label: 'stop — clear the goal' },
-        { value: 'status', label: 'status — show the goal and iteration count' },
+        { value: 'status', label: 'status — show the goal, elapsed time and tool count' },
         { value: 'configure', label: 'configure — interactive configuration menu' },
       ]
       if (!prefix) return items
@@ -215,7 +215,9 @@ export default function (pi: ExtensionAPI) {
         const goal = getGoal()
         notifyUser(
           ctx,
-          goal ? `Goal (iter ${goal.iteration}): ${goal.goal}` : 'No goal is set.',
+          goal
+            ? `Goal (${formatElapsed(Date.now() - goal.startedAt)} elapsed · ${goal.toolCalls} tools): ${goal.goal}`
+            : 'No goal is set.',
           'info',
         )
         return
@@ -224,11 +226,7 @@ export default function (pi: ExtensionAPI) {
         const cleared = clearGoal()
         deactivateGoalTool(pi)
         updateWidget(ctx)
-        notifyUser(
-          ctx,
-          cleared ? `Goal cleared after ${cleared.iteration} iteration(s).` : 'No goal is set.',
-          'info',
-        )
+        notifyUser(ctx, cleared ? 'Goal cleared.' : 'No goal is set.', 'info')
         return
       }
       setGoal(parsed.text)
@@ -285,15 +283,15 @@ export default function (pi: ExtensionAPI) {
                 : ' (different-model rule could not be satisfied — no alternate model was reachable)'
             }`
       const text = [
-        `Goal achieved after ${completion.iterations} iteration(s). The loop has ended.`,
+        'Goal achieved. The loop has ended.',
         `Summary: ${completion.summary}`,
         `Gate: test commands re-run by the extension and passed: ${completion.testCommands.join(' && ')}`,
         review,
+        'Give the user a concise final summary now: what was accomplished, how it was verified, and any caveats. The goal loop has ended — do not call goal_complete again.',
       ].join('\n')
       return {
         content: [{ type: 'text', text }],
         details: completion,
-        terminate: true,
       }
     },
   })
@@ -443,7 +441,7 @@ export default function (pi: ExtensionAPI) {
     if (!cleared) return
     deactivateGoalTool(pi)
     updateWidget(ctx)
-    notifyUser(ctx, `Goal aborted after ${cleared.iteration} iteration(s).`, 'warning')
+    notifyUser(ctx, 'Goal aborted.', 'warning')
   })
 
   pi.on('turn_start', (_event, ctx) => {

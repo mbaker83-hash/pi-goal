@@ -29,7 +29,6 @@ export const WIDGET_MAX_WIDTH = 80
 
 export interface WidgetState {
   goal: string
-  iteration: number
   /** Wall-clock time the goal was set (state.ts). */
   startedAt: number
   gateStatus: GateWidgetStatus
@@ -77,7 +76,7 @@ const LABELLED_BORDER_MIN_WIDTH = '┌─ goal '.length + 1
 
 /**
  * The status widget's lines: a `goal`-labelled top border, the goal text, the
- * iteration/elapsed/tool-count/gate-state line, an optional `running:` line
+ * elapsed/tool-count/gate-state line, an optional `running:` line
  * while tools execute, an optional refusal line with the last reason, and a
  * bottom border. Every line is exactly the clamped box width (1..80 columns,
  * default 80); below 4 columns the widget returns plain fitted content lines
@@ -87,7 +86,7 @@ export function widgetLines(state: WidgetState, width?: number): string[] {
   const boxWidth = widgetWidth(width)
   const content = [
     state.goal,
-    `iter ${state.iteration} · ${formatElapsed((state.now ?? Date.now()) - state.startedAt)} · tools ${state.toolCalls ?? 0} · gate: ${state.gateStatus}`,
+    `elapsed ${formatElapsed((state.now ?? Date.now()) - state.startedAt)} · tools ${state.toolCalls ?? 0} · gate: ${state.gateStatus}`,
   ]
   const running = [...new Set((state.runningTools ?? []).filter((name) => name.length > 0))]
   if (running.length > 0) {

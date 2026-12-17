@@ -19,11 +19,15 @@ import {
 } from '../gate.ts'
 import goalExtension from '../index.ts'
 import {
+  DEFAULT_WIDGET_WIDTH,
   formatElapsed,
   type GateWidgetStatus,
   goalInstructions,
   truncateLine,
+  WIDGET_MAX_WIDTH,
+  WIDGET_MIN_WIDTH,
   widgetLines,
+  widgetWidth,
 } from '../reminder.ts'
 import {
   acceptCompletion,
@@ -33,6 +37,10 @@ import {
   incrementIteration,
   parseGoalCommand,
   recordGateRefusal,
+  recordToolEnd,
+  recordToolStart,
+  runningToolNames,
+  setGateStatus,
   setGoal,
   takeCompletion,
   takeFindings,
@@ -646,6 +654,65 @@ describe('state', () => {
     assert.deepEqual(takeCompletion(), info)
     assert.equal(takeCompletion(), null)
   })
+
+  it('tracks gate status, tool-call count and parallel active tools', () => {
+    clearGoal()
+    const goal = setGoal('implement feature X')
+    assert.equal(goal.gateStatus, 'starting')
+    assert.equal(goal.toolCalls, 0)
+    assert.deepEqual(runningToolNames(), [])
+
+    setGateStatus('working — awaiting verification')
+    assert.equal(getGoal()?.gateStatus, 'working — awaiting verification')
+
+    recordToolStart('call-a', 'bash')
+    recordToolStart('call-b', 'read')
+    recordToolStart('call-c', 'bash')
+    assert.equal(getGoal()?.toolCalls, 3)
+    assert.deepEqual(runningToolNames(), ['bash', 'read'])
+
+    // Ending one parallel call leaves the others active.
+    recordToolEnd('call-a')
+    assert.deepEqual(runningToolNames(), ['read', 'bash'])
+    recordToolEnd('call-b')
+    assert.deepEqual(runningToolNames(), ['bash'])
+    recordToolEnd('call-c')
+    assert.deepEqual(runningToolNames(), [])
+    assert.equal(getGoal()?.toolCalls, 3)
+
+    // Unknown ids are a no-op and the count stays a total, not an active count.
+    recordToolEnd('call-unknown')
+    assert.equal(getGoal()?.toolCalls, 3)
+    assert.deepEqual(runningToolNames(), [])
+  })
+
+  it('resets gate status and tool progress on setGoal and clears them with the goal', () => {
+    clearGoal()
+    setGoal('first goal')
+    setGateStatus('test gate refused')
+    recordToolStart('call-a', 'bash')
+    recordToolEnd('call-a')
+    recordToolStart('call-b', 'read')
+    recordGateRefusal('tests failed')
+
+    const next = setGoal('second goal')
+    assert.equal(next.gateStatus, 'starting')
+    assert.equal(next.toolCalls, 0)
+    assert.deepEqual(runningToolNames(), [])
+    assert.equal(next.refusalCount, 0)
+
+    setGateStatus('review gate refused')
+    recordToolStart('call-x', 'bash')
+    assert.equal(clearGoal()?.goal, 'second goal')
+    assert.equal(getGoal(), null)
+
+    // No active goal: progress calls are ignored and nothing is reported.
+    setGateStatus('achieved')
+    recordToolStart('call-y', 'bash')
+    recordToolEnd('call-x')
+    assert.deepEqual(runningToolNames(), [])
+    assert.equal(getGoal(), null)
+  })
 })
 
 describe('parseGoalCommand', () => {
@@ -841,25 +908,101 @@ describe('widgetLines', () => {
     now: 1_000_000 + 8 * 60_000 + 12_000,
   }
 
-  it('line 1 is the goal text, truncated to ~70 chars', () => {
-    assert.equal(widgetLines(base)[0], 'implement feature X per issue #123')
-    const long = widgetLines({ ...base, goal: 'g'.repeat(200) })
-    assert.equal(long[0]?.length, 70)
-    assert.match(long[0] ?? '', /…$/)
+  /** A content line's text without the `│ ` / ` │` frame or trailing padding. */
+  const inner = (line: string | undefined) => (line ?? '').slice(2, -2).trimEnd()
+
+  it('draws a bounded box with a goal-labelled header and exact-width lines', () => {
+    const lines = widgetLines(base)
+    assert.equal(lines.length, 4)
+    assert.equal(lines[0]?.length, 80)
+    assert.match(lines[0] ?? '', /^┌─ goal ─+┐$/)
+    for (const line of lines.slice(1, -1)) {
+      assert.ok(line.startsWith('│ '))
+      assert.ok(line.endsWith(' │'))
+      assert.equal(line.length, 80)
+    }
+    assert.match(lines.at(-1) ?? '', /^└─+┘$/)
+    assert.equal(lines.at(-1)?.length, 80)
   })
 
-  it('line 2 is iter N · elapsed · gate state with M:SS elapsed', () => {
-    assert.equal(widgetLines(base)[1], 'iter 4 · 8:12 · gate: working — awaiting verification')
+  it('defaults to DEFAULT_WIDGET_WIDTH and clamps to 20..80 columns', () => {
+    assert.equal(DEFAULT_WIDGET_WIDTH, 80)
+    assert.equal(widgetLines(base)[0]?.length, DEFAULT_WIDGET_WIDTH)
+    assert.equal(widgetLines(base, WIDGET_MIN_WIDTH - 10)[0]?.length, WIDGET_MIN_WIDTH)
+    assert.equal(widgetLines(base, 0)[0]?.length, WIDGET_MIN_WIDTH)
+    assert.equal(widgetLines(base, WIDGET_MAX_WIDTH + 40)[0]?.length, WIDGET_MAX_WIDTH)
+    assert.equal(widgetLines(base, 40)[0]?.length, 40)
+    assert.equal(widgetWidth(Number.NaN), DEFAULT_WIDGET_WIDTH)
   })
 
-  it('line 3 appears only when refusals exist, with count and excerpt', () => {
-    const without = widgetLines(base)
-    assert.equal(without.length, 2)
+  it('truncates and pads content lines to the inner width', () => {
+    const lines = widgetLines({ ...base, goal: 'g'.repeat(200) }, 40)
+    assert.equal(lines.length, 4)
+    for (const line of lines) assert.equal(line.length, 40)
+    assert.equal(inner(lines[1]), `${'g'.repeat(35)}…`)
+    assert.equal(inner(lines[2]), 'iter 4 · 8:12 · tools 0 · gate: wor…')
 
-    const withRefusal = widgetLines({ ...base, refusalCount: 2, lastRefusal: 'r'.repeat(100) })
-    assert.equal(withRefusal.length, 3)
-    assert.ok(withRefusal[2]?.startsWith('refused 2× — '))
-    assert.ok(withRefusal[2]?.length <= 'refused 2× — '.length + 60)
+    // Short content is padded so every line keeps the full box width.
+    const wide = widgetLines(base)
+    assert.equal(wide[1], `│ ${base.goal.padEnd(76, ' ')} │`)
+  })
+
+  it('line 1 is the goal text and line 2 is iter · elapsed · tools · gate state', () => {
+    const lines = widgetLines(base)
+    assert.equal(inner(lines[1]), base.goal)
+    assert.equal(inner(lines[2]), 'iter 4 · 8:12 · tools 0 · gate: working — awaiting verification')
+    const withTools = widgetLines({ ...base, toolCalls: 12 })
+    assert.equal(
+      inner(withTools[2]),
+      'iter 4 · 8:12 · tools 12 · gate: working — awaiting verification',
+    )
+  })
+
+  it('accepts state without the optional live fields (toolCalls omitted -> 0)', () => {
+    const legacy = { ...base }
+    assert.equal('toolCalls' in legacy, false)
+    assert.equal('runningTools' in legacy, false)
+    const lines = widgetLines(legacy)
+    assert.equal(lines.length, 4)
+    assert.ok(inner(lines[2])?.includes('tools 0'))
+    assert.ok(!lines.some((line) => line.includes('running:')))
+  })
+
+  it('shows a deduplicated running line only while tools execute', () => {
+    const without = widgetLines({ ...base, runningTools: [] })
+    assert.equal(without.length, 4)
+    assert.ok(!without.some((line) => line.includes('running:')))
+
+    const running = widgetLines({
+      ...base,
+      toolCalls: 3,
+      runningTools: ['bash', 'read', 'bash', ''],
+    })
+    assert.equal(running.length, 5)
+    assert.equal(inner(running[3]), 'running: bash, read')
+  })
+
+  it('puts the refusal line after the running line when refusals exist', () => {
+    const refusalOnly = widgetLines({ ...base, refusalCount: 2, lastRefusal: 'tests failed' })
+    assert.equal(refusalOnly.length, 5)
+    assert.equal(inner(refusalOnly[3]), 'refused 2× — tests failed')
+
+    const full = widgetLines({
+      ...base,
+      refusalCount: 2,
+      lastRefusal: 'r'.repeat(100),
+      runningTools: ['bash'],
+    })
+    assert.equal(full.length, 6)
+    assert.equal(inner(full[1]), base.goal)
+    assert.ok(inner(full[2])?.startsWith('iter 4 · 8:12 · tools 0 · gate:'))
+    assert.equal(inner(full[3]), 'running: bash')
+    const refusal = inner(full[4])
+    assert.ok(refusal.startsWith('refused 2× — '))
+    assert.equal(refusal.length, 76)
+    assert.match(refusal, /…$/)
+    // 4 content lines + 2 borders, under Pi's 10-line widget cap.
+    assert.ok(full.length <= 10)
   })
 
   it('line 2 renders every gate status string', () => {
@@ -873,13 +1016,13 @@ describe('widgetLines', () => {
     ]
     for (const gateStatus of statuses) {
       const lines = widgetLines({ ...base, gateStatus })
-      assert.ok(lines[1]?.endsWith(`gate: ${gateStatus}`), gateStatus)
+      assert.ok(inner(lines[2])?.endsWith(`gate: ${gateStatus}`), gateStatus)
     }
   })
 
   it('elapsed reaches H:MM after an hour', () => {
     const lines = widgetLines({ ...base, now: base.startedAt + 61 * 60_000 })
-    assert.equal(lines[1], 'iter 4 · 1:01 · gate: working — awaiting verification')
+    assert.equal(inner(lines[2]), 'iter 4 · 1:01 · tools 0 · gate: working — awaiting verification')
   })
 })
 
@@ -1007,6 +1150,9 @@ describe('extension registration', () => {
     assert.ok(handlers.has('tool_call'))
     assert.ok(handlers.has('agent_before_settle'))
     assert.ok(handlers.has('agent_settled'))
+    assert.ok(handlers.has('turn_start'))
+    assert.ok(handlers.has('tool_execution_start'))
+    assert.ok(handlers.has('tool_execution_end'))
     assert.ok(handlers.has('session_shutdown'))
   })
 
@@ -1346,9 +1492,27 @@ describe('extension registration', () => {
     assert.equal(getGoal(), null)
   })
 
-  it('wires the widget at goal set, gate refusal and clear', async () => {
-    const { commandHandlers, handlers } = setup(['read', 'bash'])
-    const widgets: Array<string[] | undefined> = []
+  type WidgetFactory = (
+    tui: unknown,
+    theme: unknown,
+  ) => {
+    render(width: number): readonly string[]
+    invalidate(): void
+  }
+  type WidgetContent = string[] | WidgetFactory | undefined
+
+  /** Renders whatever the extension passed to setWidget at `width` columns. */
+  function renderedLines(content: WidgetContent, width = 80): readonly string[] | undefined {
+    if (content === undefined) return undefined
+    if (Array.isArray(content)) return content
+    const component = content({}, {})
+    component.invalidate()
+    return component.render(width)
+  }
+
+  /** A UI context that records every setWidget call and renders the factory on demand. */
+  function uiCtx() {
+    const widgets: WidgetContent[] = []
     const ctx = {
       cwd: tmpdir(),
       signal: undefined,
@@ -1358,28 +1522,165 @@ describe('extension registration', () => {
       scopedModels: [],
       modelRegistry: { getAvailable: () => [{ provider: 'provider-a', id: 'model-y' }] },
       ui: {
-        setWidget: (_key: string, lines: string[] | undefined) => widgets.push(lines),
+        setWidget: (_key: string, content: WidgetContent) => widgets.push(content),
         notify: () => {},
       },
     } as never
+    return { ctx, widgets }
+  }
+
+  it('wires the widget at goal set, gate refusal and clear', async () => {
+    const { commandHandlers, handlers } = setup(['read', 'bash'])
+    const { ctx, widgets } = uiCtx()
 
     await commandHandlers.get('goal')?.('implement feature X', ctx)
-    const atSet = widgets.at(-1)
-    assert.equal(atSet?.length, 2)
-    assert.ok(atSet?.[0]?.includes('implement feature X'))
-    assert.ok(atSet?.[1]?.endsWith('gate: starting'))
+    assert.equal(typeof widgets.at(-1), 'function')
+    const atSet = renderedLines(widgets.at(-1))
+    assert.equal(atSet?.length, 4)
+    assert.ok(atSet?.[0]?.startsWith('┌─ goal '))
+    assert.ok(atSet?.[1]?.includes('implement feature X'))
+    assert.ok(atSet?.[2]?.includes('iter 0'))
+    assert.ok(atSet?.[2]?.includes('tools 0'))
+    assert.ok(atSet?.[2]?.includes('gate: starting'))
+    for (const line of atSet ?? []) assert.equal(line.length, 80)
 
     const toolCall = handlers.get('tool_call')
     await toolCall?.(
       { toolName: 'goal_complete', input: { testCommands: ['npm test'] } } as never,
       ctx,
     )
-    const atRefusal = widgets.at(-1)
-    assert.equal(atRefusal?.length, 3)
-    assert.ok(atRefusal?.[1]?.endsWith('gate: review gate refused'))
-    assert.ok(atRefusal?.[2]?.startsWith('refused 1× — '))
+    const atRefusal = renderedLines(widgets.at(-1))
+    assert.equal(atRefusal?.length, 5)
+    assert.ok(atRefusal?.[2]?.includes('gate: review gate refused'))
+    assert.ok(atRefusal?.[3]?.startsWith('│ refused 1× — '))
+
+    // The factory renders at whatever width the terminal reports.
+    const narrow = renderedLines(widgets.at(-1), 40)
+    for (const line of narrow ?? []) assert.equal(line.length, 40)
 
     await commandHandlers.get('goal')?.('stop', ctx)
     assert.equal(widgets.at(-1), undefined)
+    assert.equal(getGoal(), null)
+  })
+
+  it('counts work tool calls and shows running tools while preserving gate status', async () => {
+    const { commandHandlers, handlers } = setup(['read', 'bash'])
+    const { ctx, widgets } = uiCtx()
+    await commandHandlers.get('goal')?.('implement feature X', ctx)
+
+    // Put the widget in a non-starting gate state: tool events must preserve it.
+    await handlers.get('tool_call')?.(
+      { toolName: 'goal_complete', input: { testCommands: ['npm test'] } } as never,
+      ctx,
+    )
+    assert.ok(renderedLines(widgets.at(-1))?.[2]?.includes('gate: review gate refused'))
+
+    const start = handlers.get('tool_execution_start')
+    const end = handlers.get('tool_execution_end')
+
+    await start?.({ toolCallId: 'call-a', toolName: 'bash' } as never, ctx)
+    let lines = renderedLines(widgets.at(-1))
+    assert.ok(lines?.[2]?.includes('tools 1'))
+    assert.ok(lines?.[2]?.includes('gate: review gate refused'))
+    assert.ok(lines?.some((line) => line.includes('running: bash')))
+
+    await start?.({ toolCallId: 'call-b', toolName: 'read' } as never, ctx)
+    await start?.({ toolCallId: 'call-c', toolName: 'bash' } as never, ctx)
+    lines = renderedLines(widgets.at(-1))
+    assert.ok(lines?.[2]?.includes('tools 3'))
+    // Duplicate running tool names are shown once, in start order.
+    assert.ok(lines?.some((line) => line.includes('running: bash, read')))
+
+    await end?.({ toolCallId: 'call-b', toolName: 'read' } as never, ctx)
+    lines = renderedLines(widgets.at(-1))
+    assert.ok(lines?.some((line) => line.includes('running: bash')))
+    assert.ok(!lines?.some((line) => line.includes('running: bash, read')))
+
+    await end?.({ toolCallId: 'call-a', toolName: 'bash' } as never, ctx)
+    await end?.({ toolCallId: 'call-c', toolName: 'bash' } as never, ctx)
+    lines = renderedLines(widgets.at(-1))
+    assert.ok(lines?.[2]?.includes('tools 3'))
+    assert.ok(!lines?.some((line) => line.includes('running:')))
+    assert.equal(getGoal()?.gateStatus, 'review gate refused')
+    clearGoal()
+  })
+
+  it('does not count the goal_complete gate tool call', async () => {
+    const { commandHandlers, handlers } = setup(['read', 'bash'])
+    const { ctx, widgets } = uiCtx()
+    await commandHandlers.get('goal')?.('implement feature X', ctx)
+    const before = widgets.length
+
+    await handlers.get('tool_execution_start')?.(
+      { toolCallId: 'gate-call', toolName: 'goal_complete' } as never,
+      ctx,
+    )
+    await handlers.get('tool_execution_end')?.(
+      { toolCallId: 'gate-call', toolName: 'goal_complete' } as never,
+      ctx,
+    )
+    assert.equal(widgets.length, before)
+    const lines = renderedLines(widgets.at(-1))
+    assert.ok(lines?.[2]?.includes('tools 0'))
+    assert.ok(!lines?.some((line) => line.includes('running:')))
+    assert.equal(getGoal()?.toolCalls, 0)
+    clearGoal()
+  })
+
+  it('ignores tool execution and turn events when no goal is active', async () => {
+    const { handlers } = setup(['read', 'bash'])
+    const { ctx, widgets } = uiCtx()
+    clearGoal()
+
+    await handlers.get('tool_execution_start')?.(
+      { toolCallId: 'a', toolName: 'bash' } as never,
+      ctx,
+    )
+    await handlers.get('tool_execution_end')?.({ toolCallId: 'a', toolName: 'bash' } as never, ctx)
+    await handlers.get('turn_start')?.({} as never, ctx)
+    assert.equal(widgets.length, 0)
+    assert.equal(getGoal(), null)
+  })
+
+  it('refreshes the widget on turn_start while a goal is active', async () => {
+    const { commandHandlers, handlers } = setup(['read', 'bash'])
+    const { ctx, widgets } = uiCtx()
+    await commandHandlers.get('goal')?.('implement feature X', ctx)
+    const before = widgets.length
+
+    await handlers.get('turn_start')?.(
+      { type: 'turn_start', turnIndex: 0, timestamp: 0 } as never,
+      ctx,
+    )
+    assert.equal(widgets.length, before + 1)
+    const lines = renderedLines(widgets.at(-1))
+    assert.ok(lines?.[2]?.includes('iter 0'))
+    assert.ok(lines?.[2]?.includes('gate: starting'))
+    clearGoal()
+  })
+
+  it('agent_before_settle increments iteration and refreshes as working — awaiting verification', async () => {
+    const { commandHandlers, handlers } = setup(['read', 'bash'])
+    const { ctx, widgets } = uiCtx()
+    await commandHandlers.get('goal')?.('implement feature X', ctx)
+
+    await handlers.get('agent_before_settle')?.({ entries: [] } as never, ctx)
+    assert.equal(getGoal()?.iteration, 1)
+    assert.equal(getGoal()?.gateStatus, 'working — awaiting verification')
+    const lines = renderedLines(widgets.at(-1))
+    assert.ok(lines?.[2]?.includes('iter 1'))
+    assert.ok(lines?.[2]?.includes('gate: working — awaiting verification'))
+    clearGoal()
+  })
+
+  it('removes the widget when an active goal is aborted', async () => {
+    const { commandHandlers, handlers } = setup(['read', 'bash'])
+    const { ctx, widgets } = uiCtx()
+    await commandHandlers.get('goal')?.('implement feature X', ctx)
+    assert.notEqual(widgets.at(-1), undefined)
+
+    await handlers.get('agent_settled')?.({ aborted: true } as never, ctx)
+    assert.equal(widgets.at(-1), undefined)
+    assert.equal(getGoal(), null)
   })
 })

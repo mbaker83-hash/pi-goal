@@ -16,6 +16,13 @@ export type GateWidgetStatus =
   | 'different-model refused'
   | 'achieved'
 
+/** Default outer width of the status widget's box, in columns. */
+export const DEFAULT_WIDGET_WIDTH = 80
+/** Narrowest box width the widget will render. */
+export const WIDGET_MIN_WIDTH = 20
+/** Widest box width the widget will render. */
+export const WIDGET_MAX_WIDTH = 80
+
 export interface WidgetState {
   goal: string
   iteration: number
@@ -24,6 +31,10 @@ export interface WidgetState {
   gateStatus: GateWidgetStatus
   refusalCount: number
   lastRefusal?: string
+  /** Work tool calls started while the goal is active; defaults to 0. */
+  toolCalls?: number
+  /** Names of tools currently executing; deduplicated for display. */
+  runningTools?: readonly string[]
   /** Injectable clock for tests; defaults to Date.now(). */
   now?: number
 }
@@ -38,20 +49,45 @@ export function formatElapsed(ms: number): string {
   return `${minutes}:${String(seconds).padStart(2, '0')}`
 }
 
+/** Clamps a requested widget width to the supported column range. */
+export function widgetWidth(width?: number): number {
+  if (width === undefined || !Number.isFinite(width)) return DEFAULT_WIDGET_WIDTH
+  return Math.max(WIDGET_MIN_WIDTH, Math.min(WIDGET_MAX_WIDTH, Math.floor(width)))
+}
+
+/** Fits one content line to exactly `width` columns, truncating with `…` and padding. */
+function fitLine(text: string, width: number): string {
+  return truncateLine(text, width).padEnd(width, ' ')
+}
+
 /**
- * The status widget's lines: the goal text, the iteration/elapsed/gate-state
- * line, and — only when the gate has refused at least once — a refusal line
- * with the last reason. The box border is pi's own widget rendering.
+ * The status widget's lines as a self-drawn box: a `goal`-labelled top border,
+ * the goal text, the iteration/elapsed/tool-count/gate-state line, an optional
+ * `running:` line while tools execute, an optional refusal line with the last
+ * reason, and a bottom border. Every line is exactly the clamped box width
+ * (20..80 columns, default 80).
  */
-export function widgetLines(state: WidgetState): string[] {
-  const lines = [
-    truncateLine(state.goal, 70),
-    `iter ${state.iteration} · ${formatElapsed((state.now ?? Date.now()) - state.startedAt)} · gate: ${state.gateStatus}`,
+export function widgetLines(state: WidgetState, width?: number): string[] {
+  const boxWidth = widgetWidth(width)
+  const innerWidth = boxWidth - 4
+  const content = [
+    fitLine(state.goal, innerWidth),
+    fitLine(
+      `iter ${state.iteration} · ${formatElapsed((state.now ?? Date.now()) - state.startedAt)} · tools ${state.toolCalls ?? 0} · gate: ${state.gateStatus}`,
+      innerWidth,
+    ),
   ]
-  if (state.refusalCount > 0 && state.lastRefusal) {
-    lines.push(`refused ${state.refusalCount}× — ${truncateLine(state.lastRefusal, 60)}`)
+  const running = [...new Set((state.runningTools ?? []).filter((name) => name.length > 0))]
+  if (running.length > 0) {
+    content.push(fitLine(`running: ${running.join(', ')}`, innerWidth))
   }
-  return lines
+  if (state.refusalCount > 0 && state.lastRefusal) {
+    content.push(fitLine(`refused ${state.refusalCount}× — ${state.lastRefusal}`, innerWidth))
+  }
+  const topPrefix = '┌─ goal '
+  const top = `${topPrefix}${'─'.repeat(boxWidth - topPrefix.length - 1)}┐`
+  const bottom = `└${'─'.repeat(boxWidth - 2)}┘`
+  return [top, ...content.map((line) => `│ ${line} │`), bottom]
 }
 
 export interface ReminderOptions {

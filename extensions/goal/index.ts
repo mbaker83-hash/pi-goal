@@ -25,7 +25,13 @@ import {
   runTestCommands,
   shellLabel,
 } from './gate.ts'
-import { type GateWidgetStatus, goalInstructions, truncateLine, widgetLines } from './reminder.ts'
+import {
+  type GateWidgetStatus,
+  goalInstructions,
+  truncateLine,
+  type WidgetState,
+  widgetLines,
+} from './reminder.ts'
 import {
   type AcceptedCompletion,
   acceptCompletion,
@@ -35,6 +41,10 @@ import {
   incrementIteration,
   parseGoalCommand,
   recordGateRefusal,
+  recordToolEnd,
+  recordToolStart,
+  runningToolNames,
+  setGateStatus,
   setGoal,
   takeCompletion,
   takeFindings,
@@ -130,27 +140,32 @@ function deactivateGoalTool(pi: ExtensionAPI): void {
   pi.setActiveTools(pi.getActiveTools().filter((name) => name !== TOOL_NAME))
 }
 
-function updateWidget(
-  ctx: ExtensionContext,
-  gateStatus: GateWidgetStatus = 'working — awaiting verification',
-): void {
-  if (!ctx.hasUI) return
+/**
+ * Refreshes the widget from goal state. A provided gateStatus is stored in
+ * goal state; without one the current status is preserved across the refresh.
+ */
+function updateWidget(ctx: ExtensionContext, gateStatus?: GateWidgetStatus): void {
   const goal = getGoal()
   if (!goal) {
-    ctx.ui.setWidget(WIDGET_KEY, undefined)
+    if (ctx.hasUI) ctx.ui.setWidget(WIDGET_KEY, undefined)
     return
   }
-  ctx.ui.setWidget(
-    WIDGET_KEY,
-    widgetLines({
-      goal: goal.goal,
-      iteration: goal.iteration,
-      startedAt: goal.startedAt,
-      gateStatus,
-      refusalCount: goal.refusalCount,
-      lastRefusal: goal.lastRefusal,
-    }),
-  )
+  if (gateStatus !== undefined) setGateStatus(gateStatus)
+  if (!ctx.hasUI) return
+  const snapshot: WidgetState = {
+    goal: goal.goal,
+    iteration: goal.iteration,
+    startedAt: goal.startedAt,
+    gateStatus: goal.gateStatus,
+    refusalCount: goal.refusalCount,
+    lastRefusal: goal.lastRefusal,
+    toolCalls: goal.toolCalls,
+    runningTools: runningToolNames(),
+  }
+  ctx.ui.setWidget(WIDGET_KEY, () => ({
+    render: (width) => widgetLines(snapshot, width),
+    invalidate: () => {},
+  }))
 }
 
 function recordRefusal(pi: ExtensionAPI, stage: string, reason: string | undefined): void {
@@ -422,6 +437,22 @@ export default function (pi: ExtensionAPI) {
     deactivateGoalTool(pi)
     updateWidget(ctx)
     notifyUser(ctx, `Goal aborted after ${cleared.iteration} iteration(s).`, 'warning')
+  })
+
+  pi.on('turn_start', (_event, ctx) => {
+    if (getGoal()) updateWidget(ctx)
+  })
+
+  pi.on('tool_execution_start', (event, ctx) => {
+    if (!getGoal() || event.toolName === TOOL_NAME) return
+    recordToolStart(event.toolCallId, event.toolName)
+    updateWidget(ctx)
+  })
+
+  pi.on('tool_execution_end', (event, ctx) => {
+    if (!getGoal() || event.toolName === TOOL_NAME) return
+    recordToolEnd(event.toolCallId)
+    updateWidget(ctx)
   })
 
   pi.on('session_shutdown', async () => {

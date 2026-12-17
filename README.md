@@ -14,8 +14,8 @@ accepted.
 ```
 
 - The only exits: the gate passes, **Esc** (abort), or `/goal stop`. No iteration or token caps.
-- A status widget above the editor shows the goal, the iteration count, elapsed time, the gate
-  state and the last refusal while the loop runs.
+- A boxed status widget above the editor shows the goal, iteration count, elapsed time, live
+  tool-call count (plus the running tools), gate state and the last refusal while the loop runs.
 - The session file records one entry per iteration, every gate refusal, and the completion.
 
 See [`extensions/goal/README.md`](extensions/goal/README.md) for the full command, gate and

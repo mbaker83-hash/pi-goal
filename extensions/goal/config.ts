@@ -21,8 +21,9 @@ export interface GoalConfig {
    */
   reviewModel?: string
   /**
-   * Optional shell path the test gate runs testCommands with. Unset = Pi's
-   * default bash resolution (or the session's `shellPath` setting).
+   * Optional bash-compatible shell path the test gate runs testCommands with
+   * (a cmd.exe path is rejected). Unset = the session's `shellPath` setting,
+   * else Pi's default bash resolution.
    */
   testShell?: string
 }

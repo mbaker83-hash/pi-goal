@@ -70,10 +70,12 @@ The gate's reviewer names, review model and test shell come from the project's
   `reviewModel` to match (bare model-id comparison, so a second provider route to the same model
   id satisfies it). Unset, the first reachable alternate model is auto-picked. Ignored in self
   mode.
-- **`testShell` (optional):** path to the bash-compatible shell the gate runs `testCommands` with
-  (passed to Pi's shell resolution). Unset, the gate uses Pi's default bash resolution, then the
-  session's `shellPath` setting if one is configured. See
-  [the gate's shell contract](#1-working-tests-proven-by-the-extension).
+- **`testShell` (optional):** path to a **bash-compatible** shell the gate runs `testCommands`
+  with (passed to Pi's shell resolution after the same normalization Pi applies to `shellPath`:
+  leading `~` expansion, `file://` URLs, and Git Bash/MSYS/Cygwin/WSL drive paths on Windows). A
+  `cmd.exe`/`cmd` path is rejected as not bash-compatible. Precedence: `testShell` in `goal.json`
+  wins; then the session's `shellPath` setting if one is configured; then Pi's default bash
+  resolution. See [the gate's shell contract](#1-working-tests-proven-by-the-extension).
 
 ### /goal configure
 
@@ -109,16 +111,20 @@ The model supplies `testCommands` (shell commands that verify the implemented wo
 The extension **re-runs those commands itself** through Pi's own shell resolution — **bash by
 default** (Git Bash on Windows, bash on Unix: the same shell Pi's bash tool uses, honouring its
 argv, `PI_BASH_COMMAND` env and stdin transports) — in the **session cwd**, with a **15-minute
-timeout per command**, capturing stdout+stderr (capped at ~32 MiB). It requires exit code 0
-**and** non-empty output from every command.
+timeout per command**, capturing stdout+stderr (capped at ~32 MiB: a command that exceeds the cap
+is killed once and fails with an explicit truncation note). It requires exit code 0 **and**
+non-empty output from every command.
 
-If bash cannot be resolved (no bash installed, or a configured `testShell`/`shellPath` that does
-not exist), the gate falls back to the platform shell (`cmd.exe /d /s /c` on Windows, `/bin/sh -c`
-on Unix), records a fallback warning that is surfaced in the refusal reason and as a UI warning,
-and still requires a passing run. `testShell` in `goal.json` overrides the shell; otherwise the
-session's `shellPath` setting is used when set; otherwise Pi's bash resolution is the default.
-Put complex checks in a script file and invoke it explicitly (`bash script.sh` or
-`powershell -File script.ps1`) so the command stays shell-dialect-proof.
+If shell resolution throws — no bash installed on Windows, a configured `testShell`/`shellPath`
+that does not exist, or one pointing at `cmd.exe`/`cmd` (not bash-compatible: cmd ignores `-c` and
+would exit 0 without running the command) — the gate falls back to the platform shell
+(`cmd.exe /d /s /c` on Windows, `/bin/sh -c` on Unix), records a fallback warning that is surfaced
+in the refusal reason and as a UI warning, and still requires a passing run. On Unix, when bash is
+absent Pi's `getShellConfig` itself returns `sh -c` without throwing, so there is no fallback
+warning in that case; refusals still name `sh` as the shell. `testShell` in `goal.json` overrides
+the shell; otherwise the session's `shellPath` setting is used when set; otherwise Pi's bash
+resolution is the default. Put complex checks in a script file and invoke it explicitly
+(`bash script.sh` or `powershell -File script.ps1`) so the command stays shell-dialect-proof.
 
 A command that looks like a no-op — starting with `true`, `false`, `:`, `exit`, `echo`, `printf`,
 `pwd` or `sleep` (after stripping `VAR=value` prefixes) — is refused without running. A compound
@@ -210,12 +216,14 @@ npm test
 ```
 
 Covers gate acceptance and refusal (non-zero exit, empty output, no-op, missing commands), the
-shell contract (bash default with `BASH_VERSION`/pipes/grep, session cwd, timeout and abort,
-platform-shell fallback with warning, refusal context shell/cwd, shell-dialect mismatch hints),
+shell contract (bash default with `BASH_VERSION`/pipes/grep, session cwd, timeout and abort, shell
+path normalization for `~`/`file://`/Windows drive paths, `cmd.exe` path rejection, pre-resolved
+shell reuse, output-cap truncation with a non-zero exit, platform-shell fallback with warning,
+refusal context shell/cwd, shell-dialect mismatch hints),
 verdict handling (per-agent enforcement and the any-one rule), the different-model rule,
 configured-`reviewModel` enforcement, self-review mode, project-config reading (including
 `reviewModel` and `testShell`, write/reset and menu preservation), configure-menu behaviour (agent
 discovery, model choices, driving-model refusal, untrusted refusal, no-UI instructions), the status
 widget (lines, elapsed format, refusal line), command parsing, reminder content (including the shell
 contract), the provider-neutrality guard, and registration shape. The real shell-runner path
-(including its timeout, abort and fallback shell) is exercised with actual spawns.
+(including its timeout, abort, output cap and fallback shell) is exercised with actual spawns.

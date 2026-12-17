@@ -51,18 +51,22 @@ The gate's reviewer names, review model and test shell come from the project's `
   must run on this model — the loop reminder names it and the gate requires `goal_complete`'s
   `reviewModel` to match (bare model-id comparison). Unset, the first reachable alternate model is
   auto-picked. Ignored in self mode (no `subagent` tool).
-- **`testShell` (optional):** path to the bash-compatible shell the gate runs `testCommands` with.
-  Unset, the gate uses Pi's default bash resolution, then Pi's session `shellPath` setting if set.
+- **`testShell` (optional):** path to a **bash-compatible** shell the gate runs `testCommands` with
+  (a `cmd.exe`/`cmd` path is rejected as not bash-compatible). Precedence: `testShell` in
+  `goal.json` wins; then Pi's session `shellPath` setting if set; then Pi's default bash resolution.
 
 ### Test gate shell
 
 The gate re-runs `testCommands` with the shell Pi's bash tool uses by default — bash (Git Bash on
-Windows, bash on Unix) — in the session cwd, with a 15-minute timeout per command. If bash cannot
-be resolved, it falls back to the platform shell (`cmd.exe` on Windows, `/bin/sh` elsewhere) and
-warns about the fallback. Refusals name the shell and cwd used; when the output looks like a
-shell-dialect mismatch, the refusal hints at writing a compatible command, moving complex checks
-into a script file (`bash script.sh` / `powershell -File script.ps1`), or overriding the shell with
-`testShell` in `goal.json`.
+Windows, bash on Unix) — in the session cwd, with a 15-minute timeout per command. If shell
+resolution throws — a configured `testShell`/`shellPath` that does not exist, a `cmd.exe`/`cmd`
+path, or no bash installed on Windows — the gate falls back to the platform shell
+(`cmd.exe /d /s /c` on Windows, `/bin/sh -c` elsewhere) and warns about the fallback. On Unix,
+Pi's own resolution returns `sh -c` when bash is absent, without a fallback warning. Refusals name
+the shell and cwd used; when the output looks like a shell-dialect mismatch, the refusal hints at
+writing a compatible command, moving complex checks into a script file (`bash script.sh` /
+`powershell -File script.ps1`), or overriding the shell with `testShell` in `goal.json` (a
+bash-compatible shell path).
 
 Edit reviewers and the review model interactively with `/goal configure`: it discovers agent
 definitions from the standard agent directories (`~/.pi/agent/agents`, `~/.agents`,

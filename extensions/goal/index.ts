@@ -355,7 +355,7 @@ export default function (pi: ExtensionAPI) {
     if (resolvedShell.fallbackWarning) {
       notifyUser(ctx, resolvedShell.fallbackWarning, 'warning')
     }
-    const runner = createShellRunner({ cwd: ctx.cwd, signal: ctx.signal, shellPath })
+    const runner = createShellRunner({ cwd: ctx.cwd, signal: ctx.signal, resolvedShell })
     const testsCheck = await runTestCommands(input.testCommands ?? [], runner, {
       shell: shellLabel(resolvedShell.shell),
       cwd: ctx.cwd,

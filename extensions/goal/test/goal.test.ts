@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join, relative } from 'node:path'
 import { describe, it } from 'node:test'
+import { pathToFileURL } from 'node:url'
 import { CONFIG_DIR_NAME, type ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { readGoalConfig } from '../config.ts'
 import {
@@ -11,6 +12,7 @@ import {
   evaluateReviewVerdicts,
   filterAlternateModels,
   isNoOpCommand,
+  normalizeShellPath,
   resolveTestShell,
   runTestCommands,
   shellLabel,
@@ -162,6 +164,28 @@ describe('test gate shell contract', () => {
     assert.deepEqual(overridden.args, resolved.args)
   })
 
+  it('normalizes a file:// URL to the shell it names without falling back', () => {
+    const resolved = resolveTestShell()
+    if (!resolved.shell.includes('/') && !resolved.shell.includes('\\')) return
+    const viaUrl = resolveTestShell(pathToFileURL(resolved.shell).href)
+    assert.equal(viaUrl.shell, resolved.shell)
+    assert.equal(viaUrl.fallbackWarning, undefined)
+    assert.deepEqual(viaUrl.args, resolved.args)
+  })
+
+  it('normalizes Windows drive paths for resolveTestShell', () => {
+    if (process.platform !== 'win32') return
+    const resolved = resolveTestShell()
+    assert.match(resolved.shell, /^[A-Za-z]:\\/)
+    const unixStyle = resolved.shell.replace(/^[A-Za-z]:/, '').replaceAll('\\', '/')
+    const drivePrefixed = `/${resolved.shell[0]?.toLowerCase()}${unixStyle}`
+    assert.match(drivePrefixed, /^\/[a-z]\//)
+    const viaDrivePath = resolveTestShell(drivePrefixed)
+    assert.equal(viaDrivePath.shell, resolved.shell)
+    assert.equal(viaDrivePath.fallbackWarning, undefined)
+    assert.deepEqual(viaDrivePath.args, resolved.args)
+  })
+
   it('aborts a running command through the AbortSignal', async () => {
     const controller = new AbortController()
     const runner = createShellRunner({ cwd: tmpdir(), signal: controller.signal })
@@ -170,19 +194,117 @@ describe('test gate shell contract', () => {
     assert.equal(result.code, 130)
     assert.match(result.output, /aborted/i)
   })
+
+  it('uses a pre-resolved shell without resolving shellPath again', async () => {
+    const resolved = resolveTestShell()
+    const missing = join(tmpdir(), 'goal-shell-that-does-not-exist')
+    const runner = createShellRunner({ cwd: tmpdir(), shellPath: missing, resolvedShell: resolved })
+    const result = await runner(`node -e "console.log('pre-resolved ok')"`)
+    assert.equal(result.code, 0)
+    assert.match(result.output, /pre-resolved ok/)
+  })
+
+  it('truncates output beyond the cap with an explicit note and fails with code 1', async () => {
+    const runner = createShellRunner({ cwd: tmpdir(), timeoutMs: 10_000, maxOutputBytes: 64 })
+    const result = await runner(
+      `node -e "for (let i = 0; i < 20000; i++) console.log('x'.repeat(100))"`,
+    )
+    assert.equal(result.code, 1)
+    assert.equal(result.output, `${'x'.repeat(64)}\n[output exceeded 64 bytes and was truncated]\n`)
+  })
+})
+
+describe('normalizeShellPath', () => {
+  it('trims and expands a leading tilde to the home directory', () => {
+    assert.equal(normalizeShellPath('  ~/bin/bash  '), join(homedir(), 'bin', 'bash'))
+    assert.equal(normalizeShellPath('~'), homedir())
+    if (process.platform === 'win32') {
+      assert.equal(normalizeShellPath('~\\bin\\bash.exe'), join(homedir(), 'bin', 'bash.exe'))
+    }
+  })
+
+  it('decodes file:// URLs', () => {
+    const target = join(tmpdir(), 'goal-shell-target')
+    assert.equal(normalizeShellPath(pathToFileURL(target).href), target)
+  })
+
+  it('converts Windows drive paths on win32 only', () => {
+    if (process.platform === 'win32') {
+      assert.equal(
+        normalizeShellPath('/c/Program Files/Git/bin/bash.exe'),
+        'C:\\Program Files\\Git\\bin\\bash.exe',
+      )
+      assert.equal(normalizeShellPath('/mnt/c/foo/bar'), 'C:\\foo\\bar')
+      assert.equal(normalizeShellPath('/cygdrive/d/x'), 'D:\\x')
+      assert.equal(normalizeShellPath('/C/upper'), 'C:\\upper')
+      assert.equal(normalizeShellPath('//server/share'), '//server/share')
+      assert.equal(normalizeShellPath('/opt/bash'), '/opt/bash')
+    } else {
+      assert.equal(normalizeShellPath('/c/foo'), '/c/foo')
+      assert.equal(normalizeShellPath('/mnt/c/foo'), '/mnt/c/foo')
+    }
+  })
 })
 
 describe('test shell fallback', () => {
+  const platformCmd = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe')
+
   it('falls back to the platform shell with a warning when bash cannot be resolved', () => {
     const missing = join(tmpdir(), 'goal-no-such-shell')
     const resolved = resolveTestShell(missing)
     assert.ok(resolved.fallbackWarning)
     assert.match(resolved.fallbackWarning ?? '', /fell back to the platform shell/)
     assert.ok((resolved.fallbackWarning ?? '').includes(missing))
-    const expectedShell = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh'
+    const expectedShell = process.platform === 'win32' ? platformCmd : '/bin/sh'
     assert.equal(resolved.shell, expectedShell)
     assert.equal(shellLabel(resolved.shell), process.platform === 'win32' ? 'cmd' : 'sh')
     assert.equal(resolved.commandTransport, 'argv')
+  })
+
+  it('rejects a custom cmd.exe path instead of passing it -c and falsely passing', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'goal-cmd-shell-'))
+    const cmdPath = join(dir, 'cmd.exe')
+    writeFileSync(cmdPath, '')
+    const resolved = resolveTestShell(cmdPath)
+    assert.ok(resolved.fallbackWarning)
+    assert.match(resolved.fallbackWarning ?? '', /not bash-compatible/)
+    assert.ok((resolved.fallbackWarning ?? '').includes(cmdPath))
+    assert.notEqual(resolved.shell, cmdPath)
+    if (process.platform === 'win32') {
+      assert.equal(resolved.shell, platformCmd)
+      assert.deepEqual(resolved.args, ['/d', '/s', '/c'])
+      assert.equal(resolved.verbatimCommand, true)
+    } else {
+      assert.equal(resolved.shell, '/bin/sh')
+    }
+    assert.equal(shellLabel(resolved.shell), process.platform === 'win32' ? 'cmd' : 'sh')
+
+    const runner = createShellRunner({ cwd: dir, shellPath: cmdPath, timeoutMs: 10_000 })
+    const failing = await runner(`node -e "process.exit(7)"`)
+    assert.equal(failing.code, 7)
+    const check = await runTestCommands([`node -e "process.exit(7)"`], runner, {
+      shell: shellLabel(resolved.shell),
+      cwd: dir,
+      fallbackWarning: resolved.fallbackWarning,
+    })
+    assert.equal(check.ok, false)
+    assert.match(check.reason ?? '', /not bash-compatible/)
+    assert.match(check.reason ?? '', /code 7/)
+  })
+
+  it('resolves a tilde path to an existing shell under the home directory without falling back', () => {
+    const dir = mkdtempSync(join(homedir(), 'goal-shell-tilde-'))
+    try {
+      const name = process.platform === 'win32' ? 'bash.exe' : 'bash'
+      writeFileSync(join(dir, name), '')
+      const tildePath = `~/${relative(homedir(), dir).replaceAll('\\', '/')}/${name}`
+      const resolved = resolveTestShell(tildePath)
+      assert.equal(resolved.fallbackWarning, undefined)
+      assert.equal(resolved.shell, join(dir, name))
+      assert.equal(shellLabel(resolved.shell), 'bash')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('runs through the fallback shell and surfaces the warning in refusals', async () => {
@@ -269,6 +391,7 @@ describe('shell-dialect mismatch hint', () => {
     assert.match(reason, /bash script\.sh/)
     assert.match(reason, /powershell -File script\.ps1/)
     assert.match(reason, /testShell/)
+    assert.match(reason, /bash-compatible/)
   })
 
   it('detects WSL relay errors', async () => {
@@ -681,7 +804,7 @@ describe('goalInstructions', () => {
   it('states the shell contract in both subagent and self modes', () => {
     for (const hasSubagentTool of [true, false]) {
       const text = goalInstructions('goal text', 1, [], { reviewAgents: [], hasSubagentTool })
-      assert.match(text, /bash \(Pi's shell\)/)
+      assert.match(text, /bash \(Pi's shell\) by default/)
       assert.match(text, /working directory/)
       assert.match(text, /15-minute/)
       assert.match(text, /script file/)

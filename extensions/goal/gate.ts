@@ -7,8 +7,9 @@
  * itself and requires exit 0 AND non-empty output.
  */
 import { type ChildProcess, spawn } from 'node:child_process'
-import { constants as osConstants } from 'node:os'
-import { basename } from 'node:path'
+import { homedir, constants as osConstants } from 'node:os'
+import { basename, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { getShellConfig, SHELL_COMMAND_ENV_VAR } from '@earendil-works/pi-coding-agent'
 
 export interface CommandResult {
@@ -98,7 +99,7 @@ function mismatchHint(shell: string | undefined): string {
     `Hint: the captured output looks like a shell-dialect mismatch — the gate ran the commands under ${target}, ` +
     `which may differ from the shell they were written for. Write commands in ${target}'s syntax, or put complex ` +
     'checks in a script file and invoke it explicitly (for example `bash script.sh` or `powershell -File script.ps1`). ' +
-    'You can override the gate shell with `testShell` in goal.json.'
+    'You can override the gate shell with `testShell` in goal.json (it must be a bash-compatible shell path).'
   )
 }
 
@@ -185,6 +186,10 @@ export interface ShellRunnerOptions {
   signal?: AbortSignal
   /** Explicit shell path passed to Pi's `getShellConfig` (default: Pi's bash resolution). */
   shellPath?: string
+  /** Pre-resolved shell from `resolveTestShell`; avoids resolving twice per gate run. */
+  resolvedShell?: ResolvedShell
+  /** Output cap for stdout+stderr combined (default `MAX_TEST_OUTPUT_BYTES`). */
+  maxOutputBytes?: number
 }
 
 export type CommandTransport = 'argv' | 'stdin' | 'env'
@@ -199,21 +204,67 @@ export interface ResolvedShell {
   fallbackWarning?: string
 }
 
-/** Basename of a shell path without a trailing `.exe`, e.g. `bash` for Git Bash. */
+/** Basename of a shell path without a trailing `.exe`, lowercased, e.g. `bash` for Git Bash. */
 export function shellLabel(shell: string): string {
-  const name = basename(shell)
-  return name.toLowerCase().endsWith('.exe') ? name.slice(0, -4) : name
+  return basename(shell)
+    .toLowerCase()
+    .replace(/\.exe$/, '')
+}
+
+/** Convert Git Bash, MSYS, Cygwin and WSL drive paths to native Windows form (mirrors Pi). */
+function normalizeWindowsShellPath(filePath: string): string {
+  if (!filePath.startsWith('/') || filePath.startsWith('//') || filePath.includes('\\')) {
+    return filePath
+  }
+  const match = /^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i.exec(filePath)
+  if (!match) return filePath
+  const suffix = match[2]?.replaceAll('/', '\\')
+  return `${(match[1] ?? '').toUpperCase()}:\\${suffix ?? ''}`
+}
+
+/**
+ * Normalize a shell path the way Pi's `SettingsManager.getShellPath()` does
+ * (`normalizePath` in Pi's utils/paths): trim, convert Windows drive paths
+ * from Git Bash/MSYS/Cygwin/WSL on win32, expand a leading `~`/`~/`/`~\`, and
+ * decode `file://` URLs.
+ */
+export function normalizeShellPath(input: string): string {
+  let normalized = input.trim()
+  if (process.platform === 'win32') normalized = normalizeWindowsShellPath(normalized)
+  if (normalized === '~') return homedir()
+  if (
+    normalized.startsWith('~/') ||
+    (process.platform === 'win32' && normalized.startsWith('~\\'))
+  ) {
+    return join(homedir(), normalized.slice(2))
+  }
+  if (/^file:\/\//i.test(normalized)) return fileURLToPath(normalized)
+  return normalized
+}
+
+/** Trusted System32 executable path, so cleanup/fallback does not depend on PATH. */
+function windowsSystem32Path(executable: string): string {
+  return join(process.env.SystemRoot || 'C:\\Windows', 'System32', executable)
 }
 
 /**
  * Resolves the gate's test shell through Pi's own shell resolution (bash by
- * default: Git Bash on Windows, bash on Unix, with Pi's transports). When
- * resolution throws — no bash installed, or an explicit `shellPath`/`testShell`
- * that does not exist — falls back to the platform shell and records a warning.
+ * default: Git Bash on Windows, bash on Unix, with Pi's transports). The
+ * custom path is normalized like Pi's `SettingsManager.getShellPath()` and
+ * must be bash-compatible: a `cmd.exe`/`cmd` path is rejected because cmd
+ * ignores `-c` and would exit 0 without running the command. When resolution
+ * throws — no bash installed on Windows, an explicit path that does not exist,
+ * or a cmd path — falls back to the platform shell and records a warning.
  */
 export function resolveTestShell(shellPath?: string): ResolvedShell {
   try {
-    const config = getShellConfig(shellPath)
+    const normalized = shellPath === undefined ? undefined : normalizeShellPath(shellPath)
+    if (normalized && shellLabel(normalized) === 'cmd') {
+      throw new Error(
+        `custom shell path ${normalized} is a cmd shell, which is not bash-compatible: cmd ignores -c`,
+      )
+    }
+    const config = getShellConfig(normalized)
     return {
       shell: config.shell,
       args: [...config.args],
@@ -226,7 +277,7 @@ export function resolveTestShell(shellPath?: string): ResolvedShell {
     const fallback =
       process.platform === 'win32'
         ? {
-            shell: 'cmd.exe',
+            shell: windowsSystem32Path('cmd.exe'),
             args: ['/d', '/s', '/c'],
             verbatimCommand: true,
           }
@@ -245,7 +296,7 @@ function killProcessTree(child: ChildProcess): void {
     try {
       // kill the whole tree (shell + children) before the shell exits and the
       // tree link is lost; a failed spawn is consumed so it cannot crash Node.
-      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+      spawn(windowsSystem32Path('taskkill.exe'), ['/F', '/T', '/PID', String(child.pid)], {
         stdio: 'ignore',
         detached: true,
         windowsHide: true,
@@ -280,11 +331,14 @@ function exitCodeOf(exitCode: number | null, signal: NodeJS.Signals | null): num
  * Gate shell runner: commands run through the same shell Pi's bash tool uses
  * (bash by default), honouring all three Pi transports — argv (`shell -c
  * command`), env (Git Bash for Windows via `PI_BASH_COMMAND`) and stdin
- * (legacy WSL `bash -s`). Captures stdout+stderr, caps output at ~32 MiB, and
- * resolves non-zero on timeout (124), abort (130) or spawn error (1).
+ * (legacy WSL `bash -s`). Captures stdout+stderr; output beyond the cap
+ * (default ~32 MiB) is truncated, the process tree is killed once, and the
+ * command fails with code 1 and an explicit truncation note. Also resolves
+ * non-zero on timeout (124), abort (130) or spawn error (1).
  */
 export function createShellRunner(options: ShellRunnerOptions): CommandRunner {
-  const resolved = resolveTestShell(options.shellPath)
+  const resolved = options.resolvedShell ?? resolveTestShell(options.shellPath)
+  const maxOutputBytes = options.maxOutputBytes ?? MAX_TEST_OUTPUT_BYTES
   return (command) =>
     new Promise((resolve) => {
       if (options.signal?.aborted) {
@@ -320,6 +374,7 @@ export function createShellRunner(options: ShellRunnerOptions): CommandRunner {
 
       const chunks: Buffer[] = []
       let bytes = 0
+      let truncated = false
       let settled = false
       let timeoutHandle: NodeJS.Timeout | undefined
       const outputText = () => Buffer.concat(chunks, bytes).toString('utf8')
@@ -335,12 +390,19 @@ export function createShellRunner(options: ShellRunnerOptions): CommandRunner {
         resolve(result)
       }
       const append = (chunk: Buffer) => {
-        if (settled) return
-        const remaining = MAX_TEST_OUTPUT_BYTES - bytes
+        if (settled || truncated) return
+        const remaining = maxOutputBytes - bytes
         if (chunk.length > remaining) {
-          if (remaining > 0) chunks.push(chunk.subarray(0, remaining))
-          bytes = MAX_TEST_OUTPUT_BYTES
+          if (remaining > 0) {
+            chunks.push(chunk.subarray(0, remaining))
+            bytes = maxOutputBytes
+          }
+          truncated = true
           killProcessTree(child)
+          finish({
+            code: 1,
+            output: `${outputText()}\n[output exceeded ${maxOutputBytes} bytes and was truncated]\n`,
+          })
           return
         }
         chunks.push(chunk)

@@ -428,7 +428,7 @@ describe('runConfigureMenu', () => {
     assert.match(text, /reviewAgents/)
     assert.match(text, /reviewModel/)
     assert.match(text, /testShell/)
-    assert.match(text, /shell path/i)
+    assert.match(text, /bash-compatible shell path/i)
     assert.match(text, /\/opt\/bash/)
     assert.match(text, /my-verifier/)
     assert.match(text, /any-one rule/)
